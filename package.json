@@ -3,6 +3,7 @@
   "version": "1.1.1",
   "private": true,
   "description": "Offline demo authoring and presentation player",
+  "license": "MIT",
   "main": "dist/main/main.cjs",
   "scripts": {
     "build": "npm run typecheck && vite build --config vite.main.config.mts && vite build && node scripts/third-party-notices.cjs",
@@ -40,7 +41,7 @@
   "build": {
     "appId": "local.demosim",
     "productName": "Demo Simulator",
-    "files": ["dist/main/**/*", "dist/renderer/**/*", "dist/THIRD_PARTY_NOTICES.txt", "package.json"],
+    "files": ["dist/main/**/*", "dist/renderer/**/*", "dist/THIRD_PARTY_NOTICES.txt", "package.json", "LICENSE"],
     "directories": { "output": "release" },
     "win": { "target": ["nsis", "zip"], "signAndEditExecutable": false },
     "nsis": {

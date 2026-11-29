@@ -205,3 +205,7 @@ The renderer is sandboxed with context isolation and no Node integration. A narr
 MP4 (H.264/AAC) and WebM are supported subject to runtime decoding capabilities. HTML video can transiently overshoot before seeking back to a pause point; it is not a frame-exact editing engine. Verify your recording on the demo machine, including physical Alt-Tab and monitor placement.
 
 Recorded-cursor removal, recording, trimming, compositing, transcoding, and cloud services are not included. **A cursor baked into a recording remains visible.**
+
+## License
+
+Licensed under the [MIT License](LICENSE). Third-party dependencies retain their own licenses.
