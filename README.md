@@ -98,12 +98,13 @@ The preview scales to the available window instead of pushing controls below it.
 | Ctrl+Space | Pause and slide open the bottom playback controls; press again to close without resuming |
 | Hold mouse at bottom edge for 0.5 seconds | Pause and slide open the timeline |
 | Hold mouse at right edge for 0.5 seconds | Pause and slide open the matching presenter notes |
-| Enter or primary click on video | Start the opening frame or resume a pause; does not advance a finished video |
-| Space at a non-final video's end | Start the next video |
+| Enter or primary click on video | Start the opening frame or resume a pause |
+| Space or Enter at a non-final video's end | Load and play the next video with one action |
+| Primary click at a non-final video's end | Load the next video and pause on its first frame, without the pause/end indicator |
 | Switch away | Pause; returning does not resume or advance |
 | Escape | Return to editor and stop audio |
 
-The playback controls show pause markers and a draggable position slider, with **Start of video**, **Previous pause**, and **Play** buttons. Click a numbered pause to seek there. **Play** or **Space** resumes and slides the controls away. Seeking backward rearms later pauses; seeking to a pause resumes past that pause. At a non-final video's end, **Next video** or one press of **Space** starts the next video. The completed video holds its actual final frame until then.
+The playback controls show pause markers and a draggable position slider, with **Start of video**, **Previous pause**, and **Play** buttons. Click a numbered pause to seek there. **Play** or **Space** resumes and slides the controls away. Seeking backward rearms later pauses; seeking to a pause resumes past that pause. At a non-final video's end, **Next video**, **Space**, or **Enter** loads and plays the next video. Clicking the video instead advances to the next video's first frame and pauses there without the pause/end indicator; click again or press **Space** or **Enter** to start it. The completed video holds its actual final frame until you advance.
 
 Hover-opened panels stay open while the pointer is inside and slide away when it leaves, without resuming playback. Ctrl+Space-opened controls stay open until dismissed or playback resumes. The read-only presentation notes show the latest reached pause's notes (including inherited defaults) and use the editor's remembered width. **Play** or **Space** hides either panel and resumes. Notes opened this way are visible on the presentation screen.
 

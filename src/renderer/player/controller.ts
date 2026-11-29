@@ -11,7 +11,7 @@ export function selectionAfterPlayback(original: string[], current: string[], in
 export type Input = 'space' | 'enter' | 'click';
 export function inputAction(state: State, input: Input): 'play' | 'pause' | 'next' | 'none' {
   if (state === 'playing') return input === 'space' ? 'pause' : 'none';
-  if (state === 'item-ended') return input === 'space' ? 'next' : 'none';
+  if (state === 'item-ended') return 'next';
   if (['ready', 'manually-paused', 'cue-paused', 'focus-paused'].includes(state)) return 'play';
   return 'none';
 }
@@ -98,7 +98,7 @@ export class PlaybackController {
     const action = inputAction(this.state, input);
     if (action === 'next') {
       if (!this.focused || !this.focus()) return;
-      this.index++; this.loadItem(true); return;
+      this.index++; this.loadItem(input !== 'click'); return;
     }
     if (action === 'pause') { this.pause('manually-paused'); return; }
     if (action !== 'play' || !this.focused || !this.focus()) return;

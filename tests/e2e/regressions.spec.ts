@@ -1073,8 +1073,13 @@ test(`playback drawer pauses, seeks, navigates pauses, resumes, and restarts the
   await expect(stage).toHaveCount(0);
 });
 }
-for (const external of [false, true]) {
-test(`final media update cannot rewind to an unconsumed cue and one resume starts the next video (external: ${external})`, async () => {
+for (const { external, input } of [
+  { external: false, input: 'space' },
+  { external: false, input: 'enter' },
+  { external: false, input: 'click' },
+  { external: true, input: 'space' }
+]) {
+test(`final media update cannot rewind to an unconsumed cue and advances to the next video (external: ${external}, resume: ${input})`, async () => {
   await importPlaybackVideo();
   await page.locator('.preview').evaluate((video: HTMLVideoElement) => { video.currentTime = 4; });
   await page.getByRole('button', { name: 'Add pause point', exact: true }).click();
@@ -1111,13 +1116,22 @@ test(`final media update cannot rewind to an unconsumed cue and one resume start
   await expect(stage).toHaveAttribute('data-index', '0');
   await expect(stage).toHaveAttribute('data-state', 'item-ended');
   if (external) await page.getByRole('button', { name: 'Next presentation video', exact: true }).click();
-  else await page.keyboard.press('Space');
+  else if (input === 'click') await video.click();
+  else await page.keyboard.press(input === 'enter' ? 'Enter' : 'Space');
   await expect(stage).toHaveAttribute('data-index', '1');
-  await expect(stage).toHaveAttribute('data-state', 'playing');
+  await expect(stage).toHaveAttribute('data-state', input === 'click' ? 'ready' : 'playing');
   await expect(video).toHaveCSS('clip-path', 'none');
   await expect(stage.locator('.playback-indicator')).toHaveCount(0);
-  await expect(video).toHaveJSProperty('paused', false);
+  await expect(video).toHaveJSProperty('paused', input === 'click');
   expect((await video.getAttribute('src'))!.split('?')[0]).toBe(secondMedia);
+  if (input === 'click') {
+    await expect(video).toHaveJSProperty('currentTime', 0);
+    await expect(stage.locator('.cover')).toHaveCount(0);
+    await video.click();
+    await expect(stage).toHaveAttribute('data-state', 'playing');
+    await expect(stage).toHaveAttribute('data-index', '1');
+    await expect(video).toHaveJSProperty('paused', false);
+  }
 });
 }
 test('two-video playback advances without restarting and edge hover recovers after focus returns', async () => {

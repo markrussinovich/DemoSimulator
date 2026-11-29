@@ -69,17 +69,27 @@ describe('presenter transitions', () => {
     expect(video.play).toHaveBeenCalledTimes(1);
     c.dispose();
   });
-  it('starts the next item on one Space at the end; final never loops', async () => {
+  it.each(['space', 'enter', 'click'] as const)('advances on %s at the end; final never loops', async input => {
     const { c, video, load } = setup();
     expect(c.state).toBe('ready');
     await c.input('space'); expect(c.state).toBe('playing');
     video.end(); expect(c.state).toBe('item-ended');
-    await c.input('enter'); await c.input('click'); expect(load).toHaveBeenCalledTimes(1);
-    await c.input('space'); expect(c.state).toBe('loading'); expect(c.index).toBe(1);
-    video.dispatchEvent(new Event('loadeddata')); expect(c.state).toBe('playing');
+    await c.input(input); expect(c.state).toBe('loading'); expect(c.index).toBe(1);
+    expect(load).toHaveBeenCalledTimes(2);
+    video.dispatchEvent(new Event('loadeddata'));
+    if (input === 'click') {
+      expect(c.state).toBe('ready');
+      expect(video.currentTime).toBe(0);
+      expect(video.play).toHaveBeenCalledTimes(1);
+      await c.input('click');
+    }
+    expect(c.state).toBe('playing');
     video.end();
     expect(c.state).toBe('playlist-ended');
-    await c.input('space'); expect(c.index).toBe(1);
+    for (const resume of ['space', 'enter', 'click'] as const) await c.input(resume);
+    expect(c.index).toBe(1);
+    expect(c.state).toBe('playlist-ended');
+    expect(video.play).toHaveBeenCalledTimes(2);
     c.dispose();
   });
   it('cancels next-video autoplay when focus is lost while the next video loads', async () => {
