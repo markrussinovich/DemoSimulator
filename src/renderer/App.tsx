@@ -44,6 +44,9 @@ export function App() {
   const [showProgress, setShowProgress] = useState(true);
   const [session, setSession] = useState<Video[] | null>(null);
   const [fullscreen, setFullscreen] = useState(true);
+  const [pauseIndicatorEnabled, setPauseIndicatorEnabled] = useState(() => {
+    try { return localStorage.getItem('pause-end-indicator') !== 'false'; } catch { return true; }
+  });
   const [displays, setDisplays] = useState<PresentationDisplay[]>([]);
   const [displayId, setDisplayId] = useState<number | null>(null);
   const [presentation, setPresentation] = useState<PresentationSession | null>(null);
@@ -81,6 +84,9 @@ export function App() {
   useEffect(() => {
     try { localStorage.setItem('presenter-notes-width', String(notesWidth)); } catch { return; }
   }, [notesWidth]);
+  useEffect(() => {
+    try { localStorage.setItem('pause-end-indicator', String(pauseIndicatorEnabled)); } catch { return; }
+  }, [pauseIndicatorEnabled]);
   useEffect(() => {
     if (!notesOpen || !previewLayout.current) return;
     const observer = new ResizeObserver(([entry]) => {
@@ -273,7 +279,7 @@ export function App() {
     };
     window.addEventListener('keydown', key); return () => window.removeEventListener('keydown', key);
   });
-  if (session) return <Player projects={session} exit={exit} />;
+  if (session) return <Player projects={session} exit={exit} pauseIndicatorEnabled={pauseIndicatorEnabled} />;
   return <div className="app-shell" onPointerDownCapture={event => {
     if (!(event.target as HTMLElement).closest('.pause-marker, .cue-inspector, .presenter-notes, .notes-toggle, .notes-resizer')) {
       setCueId('');
@@ -308,7 +314,11 @@ export function App() {
       <div className="presentation-output"><label>Presentation display <select aria-label="Presentation display" value={displayId ?? ''} disabled={busy || !!presentation}
         onChange={event => setDisplayId(event.target.value === '' ? null : Number(event.target.value))}>
         <option value="">This window</option>{displays.map(display => <option key={display.id} value={display.id}>{display.label} ({display.width} x {display.height})</option>)}
-      </select></label><span>{displayId === null ? 'Choose another monitor for private presenter controls.' : 'Audience: fullscreen video only. Your editor stays here.'}</span></div>
+      </select></label>
+        <label className="fullscreen-option" title="Single-screen playback: orange at pause points, red at video end.">Pause/end indicator<input
+          aria-label="Pause/end indicator" type="checkbox" checked={displayId === null && pauseIndicatorEnabled} disabled={busy || displayId !== null}
+          onChange={event => setPauseIndicatorEnabled(event.target.checked)} /></label>
+        <span>{displayId === null ? 'Choose another monitor for private presenter controls.' : 'Audience: fullscreen video only. Your editor stays here.'}</span></div>
       {catalog.projects.length > 1 && <div className="legacy-projects"><label>Recovered project <select aria-label="Recovered project" value={projectId} disabled={busy} onChange={event => {
         preview.current?.pause(); setProjectId(event.target.value); setSelectedIndex(0);
         setDocument(current => current ? { ...current, filePath: undefined } : null);
@@ -440,6 +450,7 @@ export function App() {
       <p>Play/Pause or clicking the preview controls editor playback, including authored pauses. Reset stops and returns to the beginning. Arrowheads step approximately one frame. Click outside a marker or its inspector to clear the selection.</p>
       <p>Presenter notes opens the notes editor beside the video. Drag its left divider to resize; the width is remembered across runs. Notes follow the latest pause reached by the playhead, or Video default before the first pause. Choose a notes entry to seek to it; type to customize a pause, or check Use video default to reset it. Notes are saved in the project file and hidden by default during presentation.</p>
       <p>Play project starts with the first video paused. Space pauses/resumes; Enter or click resumes. At the end, Space starts the next video. The final video stays on its last frame. Switching away pauses. Escape returns to the editor.</p>
+      <p>Pause/end indicator is enabled by default for single-screen playback: an orange triangle fills the bottom-right corner at authored pause points, and turns red at video end. It disappears on resume and is not shown for manual or focus-loss pauses. Clear its checkbox to disable it; your choice is remembered across runs. Audience monitors never show the indicator.</p>
       <p>Choose another Presentation display for audience-only fullscreen video. Your editor stays available with a private live preview, controls, pause/end status, and notes. Edits affect the next presentation, not the current one. Use an extended desktop, not mirrored displays. Space controls the audience when not editing text; Stop presenting or Escape closes the audience window. Stopping after a video ends selects the next video in the editor, or stays on the final video.</p>
       <p>Ctrl+Space pauses and slides open playback controls. Scrub the timeline, choose a pause, go to the previous pause, or return to the start. Play or Space resumes and hides the controls. Ctrl+Space closes them without resuming.</p>
       <p>During presentation, hold the mouse at the bottom edge for half a second to open the timeline, or at the right edge to show the matching notes. Either pauses playback. Hover-opened panels hide when the pointer moves away, without resuming. Play or Space resumes and hides them. Opened notes are visible on the presentation screen.</p>

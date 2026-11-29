@@ -7,8 +7,8 @@ type PanelKind = 'timeline' | 'notes';
 type Panel = { kind: PanelKind; hover: boolean };
 type PointerPosition = { x: number; y: number; buttons: number };
 
-export function Player({ projects, exit, audienceId, initialFocus = true }: {
-  projects: Video[]; exit: (result: PlaybackResult) => void; audienceId?: string; initialFocus?: boolean;
+export function Player({ projects, exit, audienceId, initialFocus = true, pauseIndicatorEnabled = true }: {
+  projects: Video[]; exit: (result: PlaybackResult) => void; audienceId?: string; initialFocus?: boolean; pauseIndicatorEnabled?: boolean;
 }) {
   const focused = useRef(initialFocus);
   const stage = useRef<HTMLDivElement>(null);
@@ -154,7 +154,10 @@ export function Player({ projects, exit, audienceId, initialFocus = true }: {
   const notesOpen = panel?.kind === 'notes';
   const unavailable = !current || ['loading', 'error'].includes(current.state);
   const playLabel = current?.state === 'item-ended' ? 'Next video' : 'Play';
-  return <div ref={stage} className="stage" data-testid="stage" data-state={current?.state ?? 'loading'} data-index={current?.index ?? 0} data-overshoot={current?.lastOvershoot ?? 0}
+  const cuePaused = current?.state === 'cue-paused';
+  const videoEnded = ['item-ended', 'playlist-ended'].includes(current?.state ?? '');
+  return <div ref={stage} className="stage" role="group" aria-label={`Video playback: ${current?.state?.replaceAll('-', ' ') ?? 'loading'}`}
+    data-testid="stage" data-state={current?.state ?? 'loading'} data-index={current?.index ?? 0} data-overshoot={current?.lastOvershoot ?? 0}
     data-controls-open={controlsOpen} data-notes-open={notesOpen} onPointerEnter={audienceId ? undefined : movePointer}
     onPointerMove={audienceId ? undefined : movePointer} onPointerUp={audienceId ? undefined : movePointer}
     onPointerDown={audienceId ? undefined : event => { clearHover(); movePointer(event); }} onPointerLeave={audienceId ? undefined : leaveStage}>
@@ -162,6 +165,7 @@ export function Player({ projects, exit, audienceId, initialFocus = true }: {
       if (event.button === 0) { showPanel(null); void controller.current?.input('click'); }
     }} muted disablePictureInPicture />
     {cover && <img className="cover" src={cover} alt="" />}
+    {!audienceId && pauseIndicatorEnabled && (cuePaused || videoEnded) && <span className={`playback-indicator${videoEnded ? ' ended' : ''}`} aria-hidden="true" />}
     {!audienceId && <section ref={controlsPanel} className={`playback-controls${controlsOpen ? ' open' : ''}`} aria-label="Playback controls" aria-hidden={!controlsOpen} inert={!controlsOpen}>
       <div className="playback-seekbar">
         <div className="timeline-rail" /><div className="timeline-fill" style={{ width: `${progress}%` }} />

@@ -90,6 +90,8 @@ The preview scales to the available window instead of pushing controls below it.
 
 **Play project** plays every video in order. **Play this video** presents only the selected video. Both start on the opening frame, paused, and honor authored pause points. **Fullscreen is enabled by default**; clear the checkbox for windowed presentation. Move the editor to the intended demo monitor before starting.
 
+**Pause/end indicator** is enabled by default for single-screen presentation. A small triangle fills the bottom-right corner: **orange at authored pause points**, **red at each video's end**. It disappears when playback resumes and is not shown for manual or focus-loss pauses, or on an audience monitor. Clear the checkbox beside **Presentation display** to disable it; your choice is remembered across launches on this machine. The video itself is never cropped or rounded.
+
 | Input | Result |
 | --- | --- |
 | Space | Start/resume, or pause actively playing video |

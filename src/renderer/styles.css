@@ -182,6 +182,8 @@ footer { display: flex; justify-content: space-between; gap: 16px; padding: 0 20
 .stage { position: fixed; inset: 0; background: var(--cp-media-bg); cursor: none; }
 .stage video { width: 100%; height: 100%; object-fit: contain; background: var(--cp-media-bg); }
 .stage .cover { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: var(--cp-media-bg); }
+.playback-indicator { position: absolute; right: 0; bottom: 0; width: 32px; height: 32px; background: orange; clip-path: polygon(100% 0, 100% 100%, 0 100%); pointer-events: none; z-index: 1; }
+.playback-indicator.ended { background: red; }
 .stage .error-panel { position: absolute; inset: 30% 20%; padding: 24px; background: var(--cp-surface); border: 1px solid var(--cp-border); border-radius: 16px; }
 .playback-controls { position: absolute; bottom: 0; left: 0; right: 0; padding: 8px 20px 12px; background: var(--cp-surface); border-top: 1px solid var(--cp-border); transform: translateY(100%); transition: transform 160ms ease; pointer-events: none; }
 .playback-controls.open { transform: translateY(0); pointer-events: auto; cursor: default; }

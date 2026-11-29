@@ -10,7 +10,8 @@ async function launchApp() {
   const packaged = process.env.DEMOSIM_PACKAGED === '1';
   app = await electron.launch({
     executablePath: packaged ? process.env.DEMOSIM_EXECUTABLE ?? path.join(process.cwd(), 'release', 'win-unpacked', 'Demo Simulator.exe') : undefined,
-    args: [...(packaged ? [] : ['.']), `--user-data-dir=${path.join(root, 'profile')}`], cwd: process.cwd()
+    // Keep screenshot colors independent of the monitor's color profile.
+    args: [...(packaged ? [] : ['.']), `--user-data-dir=${path.join(root, 'profile')}`, '--force-color-profile=srgb'], cwd: process.cwd()
   });
   page = await app.firstWindow();
   page.on('dialog', async dialog => { if (dialog.type() !== 'beforeunload') await dialog.accept(); });
@@ -90,6 +91,8 @@ test('second-monitor presentation keeps notes private, freezes edits, and advanc
   await page.getByLabel('Video name', { exact: true }).fill('Second clip');
   await page.getByLabel('Fullscreen presentation', { exact: true }).uncheck();
   await chooseAudienceDisplay();
+  await expect(page.getByLabel('Pause/end indicator', { exact: true })).toBeDisabled();
+  await expect(page.getByLabel('Pause/end indicator', { exact: true })).not.toBeChecked();
   let audience = await startAudience();
   let stage = audience.getByTestId('stage');
   const controls = page.getByRole('region', { name: 'Audience presentation', exact: true });
@@ -109,6 +112,8 @@ test('second-monitor presentation keeps notes private, freezes edits, and advanc
   await focusSpeaker();
   await controls.getByRole('button', { name: 'Resume presentation', exact: true }).click();
   await expect(stage).toHaveAttribute('data-state', 'cue-paused');
+  await expect(stage.locator('video')).toHaveCSS('clip-path', 'none');
+  await expect(stage.locator('.playback-indicator')).toHaveCount(0);
   await expect(controls.getByRole('status', { name: 'Presentation status' })).toHaveText('Paused at Pause 1');
   await expect(liveNotes).toContainText('Private pause notes');
   await expect.poll(() => audience.locator('.stage video').evaluate((video: HTMLVideoElement) => Math.abs(video.currentTime - 1))).toBeLessThan(.001);
@@ -117,12 +122,15 @@ test('second-monitor presentation keeps notes private, freezes edits, and advanc
   await expect(controls.getByRole('status', { name: 'Presentation status' })).toHaveText('Paused at Pause 1');
   await controls.getByRole('button', { name: 'Resume presentation', exact: true }).click();
   await expect(stage).toHaveAttribute('data-state', 'item-ended');
+  await expect(stage.locator('video')).toHaveCSS('clip-path', 'none');
+  await expect(stage.locator('.playback-indicator')).toHaveCount(0);
   await expect(controls.getByRole('status', { name: 'Presentation status' })).toHaveText('Video ended - next video available');
   await controls.getByRole('button', { name: 'Stop presenting', exact: true }).click();
   await expect(controls).toHaveCount(0);
   await expect(page.getByLabel('Video name', { exact: true })).toHaveValue('Second clip');
   await expect(page.locator('.video-list button').first()).toHaveAttribute('aria-current', 'true');
   await page.getByLabel('Presentation display', { exact: true }).selectOption('');
+  await expect(page.getByLabel('Pause/end indicator', { exact: true })).toBeChecked();
   await expect(page.getByLabel('Fullscreen presentation', { exact: true })).not.toBeChecked();
   await page.getByLabel('Presentation display', { exact: true }).selectOption('-4242');
   await page.locator('.video-list button').last().click();
@@ -136,6 +144,8 @@ test('second-monitor presentation keeps notes private, freezes edits, and advanc
   await expect(controls.getByRole('status', { name: 'Presentation status' })).toHaveText('Paused at Renamed for next time');
   await controls.getByRole('button', { name: 'Resume presentation', exact: true }).click();
   await expect(stage).toHaveAttribute('data-state', 'playlist-ended');
+  await expect(stage.locator('video')).toHaveCSS('clip-path', 'none');
+  await expect(stage.locator('.playback-indicator')).toHaveCount(0);
   await controls.getByRole('button', { name: 'Stop presenting', exact: true }).click();
   await expect(controls).toHaveCount(0);
   await expect(page.getByLabel('Video name', { exact: true })).toHaveValue('Edited for next time');
@@ -859,9 +869,47 @@ test('notes keep fixed spacing, resize within bounds, and remember width across 
   await reopenedDivider.press('Home');
   await expect.poll(async () => (await reopened.boundingBox())!.width).toBe(220);
 });
+test('pause/end indicator setting persists and disables cue and end markers', async () => {
+  await importPlaybackVideo();
+  await page.locator('.preview').evaluate((video: HTMLVideoElement) => { video.currentTime = 1; });
+  await page.getByRole('button', { name: 'Add pause point', exact: true }).click();
+  await saveTo(path.join(root, 'indicator-setting.demosim'));
+  const option = () => page.getByLabel('Pause/end indicator', { exact: true });
+  await expect(option()).toBeChecked();
+  await option().uncheck();
+  await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
+  await app.close();
+  await launchApp();
+  await expect(option()).not.toBeChecked();
+  await page.getByRole('button', { name: 'Play this video', exact: true }).click();
+  const stage = page.getByTestId('stage');
+  const video = page.locator('.stage video');
+  await expect(stage).toHaveAttribute('data-state', 'ready');
+  await focusSpeaker();
+  await page.keyboard.press('Space');
+  await expect(stage).toHaveAttribute('data-state', 'cue-paused');
+  await expect(stage.locator('.playback-indicator')).toHaveCount(0);
+  await page.keyboard.press('Space');
+  await video.evaluate((element: HTMLVideoElement) => { element.currentTime = element.duration; });
+  await expect(stage).toHaveAttribute('data-state', 'playlist-ended');
+  await expect(stage.locator('.playback-indicator')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await option().check();
+  await app.close();
+  await launchApp();
+  await expect(option()).toBeChecked();
+  await page.getByRole('button', { name: 'Play this video', exact: true }).click();
+  await expect(page.getByTestId('stage')).toHaveAttribute('data-state', 'ready');
+  await focusSpeaker();
+  await page.keyboard.press('Space');
+  await expect(page.getByTestId('stage')).toHaveAttribute('data-state', 'cue-paused');
+  await expect(page.locator('.playback-indicator')).toHaveCSS('background-color', 'rgb(255, 165, 0)');
+  await page.keyboard.press('Escape');
+});
 for (const fullscreen of [false, true]) {
 test(`playback drawer pauses, seeks, navigates pauses, resumes, and restarts the final video (fullscreen: ${fullscreen})`, async () => {
   await importPlaybackVideo();
+  await expect(page.getByLabel('Pause/end indicator', { exact: true })).toBeChecked();
   for (const time of [1, 3]) {
     await page.locator('.preview').evaluate((video: HTMLVideoElement, time) => { video.currentTime = time; }, time);
     await page.getByRole('button', { name: 'Add pause point', exact: true }).click();
@@ -884,7 +932,16 @@ test(`playback drawer pauses, seeks, navigates pauses, resumes, and restarts the
   const stage = page.getByTestId('stage');
   const video = page.locator('.stage video');
   const drawer = page.getByRole('region', { name: 'Playback controls', exact: true });
+  const indicator = stage.locator('.playback-indicator');
+  const indicatorPixel = async () => {
+    const bounds = (await indicator.boundingBox())!;
+    const png = await page.screenshot({ clip: { x: bounds.x + bounds.width - 4, y: bounds.y + bounds.height - 4, width: 1, height: 1 }, scale: 'css' });
+    return app.evaluate(({ nativeImage }, png) =>
+      [...nativeImage.createFromBuffer(Buffer.from(png, 'base64')).toBitmap().subarray(0, 3)].reverse(), png.toString('base64'));
+  };
   await expect(stage).toHaveAttribute('data-state', 'ready');
+  await expect(video).toHaveCSS('clip-path', 'none');
+  await expect(indicator).toHaveCount(0);
   await expect(drawer).toHaveCount(0);
   await app.evaluate(({ BrowserWindow }) => { BrowserWindow.getAllWindows()[0].focus(); BrowserWindow.getAllWindows()[0].webContents.focus(); });
   await expect.poll(() => page.evaluate(() => document.hasFocus())).toBe(true);
@@ -892,6 +949,8 @@ test(`playback drawer pauses, seeks, navigates pauses, resumes, and restarts the
   await expect(stage).toHaveAttribute('data-state', 'playing');
   await page.keyboard.press('Control+Space');
   await expect(stage).toHaveAttribute('data-state', 'manually-paused');
+  await expect(video).toHaveCSS('clip-path', 'none');
+  await expect(indicator).toHaveCount(0);
   await expect(drawer).toBeVisible();
   await expect.poll(() => drawer.evaluate(element => {
     const bounds = element.getBoundingClientRect();
@@ -973,19 +1032,42 @@ test(`playback drawer pauses, seeks, navigates pauses, resumes, and restarts the
   await page.keyboard.press('Space');
   await expect(drawer).toHaveCount(0);
   await expect(stage).toHaveAttribute('data-state', 'cue-paused');
+  await expect(video).toHaveCSS('clip-path', 'none');
+  await expect(indicator).toHaveCSS('background-color', 'rgb(255, 165, 0)');
+  await expect(indicator).toHaveCSS('clip-path', 'polygon(100% 0px, 100% 100%, 0px 100%)');
+  expect(await indicatorPixel()).toEqual([255, 165, 0]);
+  expect(await indicator.evaluate(element => {
+    const bounds = element.getBoundingClientRect(), stage = element.parentElement!.getBoundingClientRect();
+    const right = stage.right - bounds.right, bottom = stage.bottom - bounds.bottom;
+    return { small: bounds.width <= 40 && bounds.height <= 40, fillsCorner: Math.abs(right) < .01 && Math.abs(bottom) < .01 };
+  })).toEqual({ small: true, fillsCorner: true });
+  expect(await stage.evaluate(element => {
+    const stage = element.getBoundingClientRect(), video = element.querySelector('video')!.getBoundingClientRect();
+    return { width: video.width - stage.width, height: video.height - stage.height };
+  })).toEqual({ width: 0, height: 0 });
   await expect.poll(() => video.evaluate((element: HTMLVideoElement) => Math.abs(element.currentTime - 1))).toBeLessThan(.001);
+  const triangle = (await indicator.boundingBox())!;
+  await page.mouse.click(triangle.x + triangle.width - 4, triangle.y + triangle.height - 4);
+  await expect(stage).toHaveAttribute('data-state', 'playing');
+  await expect(video).toHaveCSS('clip-path', 'none');
+  await expect(indicator).toHaveCount(0);
   await page.keyboard.press('Control+Space');
   await drawer.getByRole('button', { name: 'Seek to pause 2: Pause 2', exact: true }).click();
   await page.keyboard.press('Space');
   await expect(stage).toHaveAttribute('data-state', 'playlist-ended');
+  await expect(video).toHaveCSS('clip-path', 'none');
+  await expect(indicator).toHaveCSS('background-color', 'rgb(255, 0, 0)');
+  expect(await indicatorPixel()).toEqual([255, 0, 0]);
   await page.keyboard.press('Control+Space');
   await expectPlayedTrack();
   await drawer.getByRole('button', { name: 'Start of video', exact: true }).click();
   await expect(stage).toHaveAttribute('data-state', 'manually-paused');
+  await expect(indicator).toHaveCount(0);
   await expect(stage).toHaveAttribute('data-index', '0');
   await expect(video).toHaveJSProperty('currentTime', 0);
   await drawer.getByRole('button', { name: 'Play', exact: true }).click();
   await expect(stage).toHaveAttribute('data-state', 'playing');
+  await expect(video).toHaveCSS('clip-path', 'none');
   await expect(drawer).toHaveCount(0);
   await page.keyboard.press('Escape');
   await expect(stage).toHaveCount(0);
@@ -1020,6 +1102,9 @@ test(`final media update cannot rewind to an unconsumed cue and one resume start
     element.dispatchEvent(new Event('timeupdate'));
   });
   await expect(stage).toHaveAttribute('data-state', 'item-ended');
+  await expect(video).toHaveCSS('clip-path', 'none');
+  if (external) await expect(stage.locator('.playback-indicator')).toHaveCount(0);
+  else await expect(stage.locator('.playback-indicator')).toHaveCSS('background-color', 'rgb(255, 0, 0)');
   await expect(video).toHaveJSProperty('ended', true);
   expect(await video.evaluate((element: HTMLVideoElement) => element.currentTime)).toBe(5);
   await video.evaluate((element: HTMLVideoElement) => { element.dispatchEvent(new Event('timeupdate')); });
@@ -1029,6 +1114,8 @@ test(`final media update cannot rewind to an unconsumed cue and one resume start
   else await page.keyboard.press('Space');
   await expect(stage).toHaveAttribute('data-index', '1');
   await expect(stage).toHaveAttribute('data-state', 'playing');
+  await expect(video).toHaveCSS('clip-path', 'none');
+  await expect(stage.locator('.playback-indicator')).toHaveCount(0);
   await expect(video).toHaveJSProperty('paused', false);
   expect((await video.getAttribute('src'))!.split('?')[0]).toBe(secondMedia);
 });
@@ -1152,6 +1239,7 @@ test(`presentation edge dwell opens panels after half a second and dismisses wit
   await page.clock.runFor(1000);
   await expect(drawer).toHaveCount(0);
   await expect(stage).toHaveAttribute('data-state', 'focus-paused');
+  await expect(stage.locator('.playback-indicator')).toHaveCount(0);
   await page.keyboard.press('Escape');
 });
 }
