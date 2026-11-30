@@ -4,6 +4,7 @@ import { Player } from './player/Player';
 import { Presenter } from './player/Presenter';
 import { selectionAfterPlayback } from './player/controller';
 import { Timeline, formatTime } from './editor/Timeline';
+import { commandKey, playbackShortcut } from './platform';
 
 async function probe(url: string): Promise<{ duration: number; width: number; height: number }> {
   const video = document.createElement('video');
@@ -290,10 +291,10 @@ export function App() {
     <header className="app-header">
       <div className="brand"><h1>Demo Simulator</h1><span className="muted">Create once. Present at your pace.</span></div>
       <nav className="file-actions" aria-label="Project files">
-        <button disabled={busy} onClick={() => void newProject()} title="Ctrl+N">New project</button>
-        <button disabled={busy} onClick={() => void openProject()} title="Ctrl+O">Open project</button>
-        <button className="primary" disabled={busy || !project || !dirty} onClick={() => void run(async () => { await save(); })} title="Ctrl+S">Save</button>
-        <button disabled={busy || !project} onClick={() => void run(async () => { await save(true); })} title="Ctrl+Shift+S">Save as...</button>
+        <button disabled={busy} onClick={() => void newProject()} title={`${commandKey}+N`}>New project</button>
+        <button disabled={busy} onClick={() => void openProject()} title={`${commandKey}+O`}>Open project</button>
+        <button className="primary" disabled={busy || !project || !dirty} onClick={() => void run(async () => { await save(); })} title={`${commandKey}+S`}>Save</button>
+        <button disabled={busy || !project} onClick={() => void run(async () => { await save(true); })} title={`${commandKey}+Shift+S`}>Save as...</button>
         <button className="danger delete-project" disabled={busy || !project} onClick={() => void deleteProject()}>Delete project</button>
         <button aria-label="Help" aria-expanded={help} onClick={() => setHelp(!help)}>?</button>
       </nav>
@@ -436,7 +437,7 @@ export function App() {
           </> : <div className="empty"><h2>Add your first video</h2><p>A project contains all the videos in your demo, in playback order.<br />Use Add video to start, then place pause points on the timeline.</p></div>}
         </main>
       </div>
-      <footer><span>{presentation ? 'Space: audience playback outside editor controls / Esc: stop presenting' : <>Space: pause/resume &middot; Ctrl+Space: playback controls &middot; Esc: editor</>}</span><span title={document?.filePath}>{document?.filePath ? 'Project file includes videos' : 'Save creates one portable project file'}</span></footer>
+      <footer><span>{presentation ? 'Space: audience playback outside editor controls / Esc: stop presenting' : <>Space: pause/resume &middot; {playbackShortcut}: playback controls &middot; Esc: editor</>}</span><span title={document?.filePath}>{document?.filePath ? 'Project file includes videos' : 'Save creates one portable project file'}</span></footer>
     </> : !busy && <main className="welcome"><div><h2>Your demo, one project.</h2><p>Add videos, arrange them, and place pauses.<br />Move your real mouse while presenting at your own pace.</p>
       <div className="row"><button className="primary" disabled={busy} onClick={() => void newProject()}>Create a project</button><button disabled={busy} onClick={() => void openProject()}>Open a project file</button></div>
       <p className="muted">One .demosim file holds your videos, their order, and all pause points.</p>
@@ -452,7 +453,7 @@ export function App() {
       <p>Play project starts with the first video paused. Space pauses/resumes; Enter or click resumes. At the end, Space or Enter starts the next video; clicking advances to its first frame and pauses without the indicator. Click again, Space, or Enter starts it. The final video stays on its last frame. Switching away pauses. Escape returns to the editor.</p>
       <p>Pause/end indicator is enabled by default for single-screen playback: an orange triangle fills the bottom-right corner at authored pause points, and turns red at video end. It disappears on resume and is not shown for manual or focus-loss pauses. Clear its checkbox to disable it; your choice is remembered across runs. Audience monitors never show the indicator.</p>
       <p>Choose another Presentation display for audience-only fullscreen video. Your editor stays available with a private live preview, controls, pause/end status, and notes. Edits affect the next presentation, not the current one. Use an extended desktop, not mirrored displays. Space controls the audience when not editing text; Stop presenting or Escape closes the audience window. Stopping after a video ends selects the next video in the editor, or stays on the final video.</p>
-      <p>Ctrl+Space pauses and slides open playback controls. Scrub the timeline, choose a pause, go to the previous pause, or return to the start. Play or Space resumes and hides the controls. Ctrl+Space closes them without resuming.</p>
+      <p>{playbackShortcut} pauses and slides open playback controls. Scrub the timeline, choose a pause, go to the previous pause, or return to the start. Play or Space resumes and hides the controls. {playbackShortcut} closes them without resuming.</p>
       <p>During presentation, hold the mouse at the bottom edge for half a second to open the timeline, or at the right edge to show the matching notes. Either pauses playback. Hover-opened panels hide when the pointer moves away, without resuming. Play or Space resumes and hides them. Opened notes are visible on the presentation screen.</p>
       <p className="muted">Use cursor-free recordings. Recorded-cursor removal is not included.</p>
       <button className="text-button" disabled={busy} onClick={() => { setHelp(false); void openProject(true); }}>Open a previous-version workspace...</button>

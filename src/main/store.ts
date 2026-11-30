@@ -75,7 +75,7 @@ export class Store {
     if (!/^[a-f0-9-]+\.(mp4|webm)$/.test(media)) throw new Error('Invalid managed media name.');
     const base = await fs.realpath(path.join(this.path, 'media'));
     const file = await fs.realpath(path.join(base, media));
-    if (path.dirname(file).toLowerCase() !== base.toLowerCase()) throw new Error('Media path escapes the workspace.');
+    if (path.dirname(file) !== base) throw new Error('Media path escapes the workspace.');
     if (!(await fs.stat(file)).isFile()) throw new Error('Media unavailable.');
     return file;
   }

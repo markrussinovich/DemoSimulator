@@ -80,6 +80,7 @@ export type PresentationDisplay = { id: number; label: string; width: number; he
 export type PresentationSession = { id: string; displayId: number; videos: Video[]; focused: boolean };
 export type PresentationStopped = { id: string; result?: PlaybackResult; reason?: string };
 export interface DemoAPI {
+  readonly platform: string;
   newProject(): Promise<Workspace>;
   openProject(): Promise<Workspace | null>;
   openLegacyWorkspace(): Promise<Workspace | null>;

@@ -6,6 +6,7 @@ function subscribe<T>(channel: string, listener: (value: T) => void) {
   return () => ipcRenderer.removeListener(channel, handler);
 }
 const api: DemoAPI = {
+  platform: process.platform,
   newProject: () => ipcRenderer.invoke('project:new'),
   openProject: () => ipcRenderer.invoke('project:open'),
   openLegacyWorkspace: () => ipcRenderer.invoke('project:legacy'),

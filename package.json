@@ -14,7 +14,9 @@
     "test": "vitest run",
     "test:e2e": "npm run build && playwright test",
     "test:packaged": "node scripts/test-packaged.cjs",
-    "package": "npm run build && electron-builder --win nsis zip"
+    "package": "npm run build && electron-builder",
+    "package:mac": "npm run build && electron-builder --mac",
+    "test:regressions": "playwright test regressions.spec.ts"
   },
   "devDependencies": {
     "react": "^19.0.0",
@@ -44,6 +46,13 @@
     "files": ["dist/main/**/*", "dist/renderer/**/*", "dist/THIRD_PARTY_NOTICES.txt", "package.json", "LICENSE"],
     "directories": { "output": "release" },
     "win": { "target": ["nsis", "zip"], "signAndEditExecutable": false },
+    "mac": {
+      "target": ["dmg", "zip"],
+      "category": "public.app-category.productivity",
+      "minimumSystemVersion": "12.0",
+      "identity": "-",
+      "artifactName": "DemoSimulator-${version}-mac-${arch}.${ext}"
+    },
     "nsis": {
       "oneClick": true,
       "perMachine": false,

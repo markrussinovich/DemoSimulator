@@ -24,7 +24,7 @@ If no release is listed, the first signed build has not yet been published.
 
 ### Run from source
 
-Prerequisites: Windows, Git, and Node.js 22.12 or later with npm.
+Prerequisites: Windows or macOS 12 or later, Git, and Node.js 22.12 or later with npm. On macOS, use native Node.js for your machine (arm64 on Apple Silicon, x64 on Intel).
 
 ```powershell
 git clone https://github.com/markrussinovich/DemoSimulator.git
@@ -37,6 +37,18 @@ npm start
 Dependency installation requires internet access; the built application runs offline.
 
 Select **New project**, give it a name, and choose **Add video**. Seek to a point, select **Add pause point**, then **Save**. Choose **Play project**, click the video to start, and click again or press Space at each pause to continue.
+
+### macOS builds
+
+Build on a Mac with `npm ci` followed by `npm run package:mac`. The `release` folder contains a `.dmg` and `.zip` for the host architecture, plus `Demo Simulator.app` inside `mac-arm64` (Apple Silicon) or `mac` (Intel). Open the DMG and drag the app to Applications, or extract the ZIP. Keep the application bundle intact.
+
+The **macOS port** GitHub Actions workflow builds and tests native Apple Silicon and Intel packages on macOS 15, with a Windows regression guard. Download the matching `DemoSimulator-mac-arm64` or `DemoSimulator-mac-x64` artifact from a successful run. These are **development builds with ad-hoc signatures, not Developer ID signed or notarized releases**. Gatekeeper may block downloaded builds; only use Apple's **Privacy & Security > Open Anyway** flow if you trust the source. Do not disable Gatekeeper globally. The signed Windows release workflow is unchanged.
+
+Use **Cmd+N/O/S** and **Cmd+Shift+S** for document actions. **Cmd+Shift+Space** toggles playback controls without conflicting with Spotlight's Cmd+Space or the input-source Control+Space shortcut. Native app/Edit/Window menus support Quit, copy/paste, and window management. Closing the editor leaves the app running; click its Dock icon to reopen it, or use **Cmd+Q** to quit. Audience fullscreen stays on its monitor without moving presenter controls to another macOS Space.
+
+Projects use the same portable `.demosim` format on Windows and macOS. Saved project deletion uses the macOS Trash. Cached workspaces are local to each OS; transfer the saved project file, not its cache.
+
+CI checks application launch, document shortcuts, save/open, media decode, pause points, fullscreen/windowed playback, next-video behavior, indicator pixels/settings, focus handling, and simulated audience displays. Physical multi-monitor arrangements, Retina/external-display combinations, OS focus changes, Gatekeeper, and performance still need real-device checks. macOS 12 is the configured minimum; CI runs on macOS 15, not every supported OS version.
 
 ### Build a Windows application
 
@@ -90,6 +102,8 @@ The preview scales to the available window instead of pushing controls below it.
 
 **Play project** plays every video in order. **Play this video** presents only the selected video. Both start on the opening frame, paused, and honor authored pause points. **Fullscreen is enabled by default**; clear the checkbox for windowed presentation. Move the editor to the intended demo monitor before starting.
 
+Keyboard shortcuts below use Windows notation. On macOS, substitute **Cmd** for document **Ctrl** shortcuts and **Cmd+Shift+Space** for playback **Ctrl+Space**.
+
 **Pause/end indicator** is enabled by default for single-screen presentation. A small triangle fills the bottom-right corner: **orange at authored pause points**, **red at each video's end**. It disappears when playback resumes and is not shown for manual or focus-loss pauses, or on an audience monitor. Clear the checkbox beside **Presentation display** to disable it; your choice is remembered across launches on this machine. The video itself is never cropped or rounded.
 
 | Input | Result |
@@ -122,7 +136,7 @@ Edit names, notes, pause points, and video order while presenting. These edits a
 
 ## Delete a project
 
-Choose **Delete project** after **Save as...** in the toolbar and confirm. Saved `.demosim` files move to the Windows Recycle Bin; unsaved projects are discarded. Original video recordings and other recovered projects are preserved. Deleting the last open project returns to the welcome screen.
+Choose **Delete project** after **Save as...** in the toolbar and confirm. Saved `.demosim` files move to the Windows Recycle Bin or macOS Trash; unsaved projects are discarded. Original video recordings and other recovered projects are preserved. Deleting the last open project returns to the welcome screen.
 
 ## Previous projects
 
