@@ -236,6 +236,7 @@ export function App() {
     if (previewResize.current?.pointer !== event.pointerId) return;
     previewResize.current = null;
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+    event.currentTarget.blur();
   };
   const reorder = (from: number, to: number) => {
     if (presentationRef.current || !project || from === to || to < 0 || to >= project.videos.length) return;

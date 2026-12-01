@@ -879,12 +879,18 @@ test('one main player resizes and controls audience seeking, frame steps, reset,
   await page.mouse.down();
   await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2 + 160, { steps: 4 });
   await page.mouse.up();
+  await expect(divider).not.toBeFocused();
+  await page.mouse.move(20, 20);
+  await expect(divider).toHaveCSS('outline-style', 'none');
+  await expect(divider).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
   await expect.poll(async () => (await preview.boundingBox())!.height).toBeCloseTo(initialHeight + 160, 0);
   expect(await visibleVideoHeight()).toBeGreaterThan(initialVideoHeight * 1.3);
   await expect(page.locator('.preview')).toHaveJSProperty('paused', true);
   await expect.poll(() => live.evaluate((video: HTMLVideoElement) => video.currentTime)).toBeCloseTo(position, 2);
   await page.screenshot({ path: test.info().outputPath('preview-enlarged.png') });
   await divider.press('ArrowDown');
+  await expect(divider).toBeFocused();
+  await expect(divider).toHaveCSS('outline-style', 'solid');
   const rememberedHeight = initialHeight + 176;
   await expect.poll(async () => (await preview.boundingBox())!.height).toBeCloseTo(rememberedHeight, 0);
   await audience.locator('.stage video').evaluate((video: HTMLVideoElement) => { video.playbackRate = .1; });
