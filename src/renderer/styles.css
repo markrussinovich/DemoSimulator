@@ -88,21 +88,9 @@ label > span { font-size: 12px; }
 .presentation-output { display: flex; align-items: center; gap: 12px; padding: 0 20px 10px; font-size: 12px; flex: none; }
 .presentation-output select { margin-left: 8px; padding: 4px 8px; max-width: 260px; }
 .presentation-output > span { color: var(--cp-text-muted); }
-.presenter-session { display: grid; grid-template-columns: 160px minmax(0, 1fr) minmax(180px, 260px); gap: 12px; padding: 12px 20px; border-bottom: 1px solid var(--cp-border); background: var(--cp-surface-soft); flex: none; }
-.audience-preview { width: 160px; height: 100px; object-fit: contain; background: var(--cp-media-bg); border-radius: 6px; }
-.presenter-transport { min-width: 0; }
-.presentation-video { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 12px; }
 .presentation-status { display: block; margin-top: 4px; font-size: 13px; }
 .presentation-status[data-state="cue-paused"] { border-left: 3px solid var(--cp-warning); padding-left: 6px; }
 .presentation-status[data-state="item-ended"], .presentation-status[data-state="playlist-ended"] { color: var(--cp-accent); }
-.presenter-transport > input { width: 100%; height: 24px; padding: 0; accent-color: var(--cp-accent); }
-.presenter-transport button { font-size: 11px; padding: 3px 6px; }
-.presenter-transport output { font-size: 11px; white-space: nowrap; }
-.presentation-notes { display: flex; flex-direction: column; gap: 6px; min-width: 0; max-height: 150px; font-size: 12px; }
-.presentation-notes > div { min-height: 20px; flex: 1; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
-.presentation-notes select { width: 100%; padding: 3px 6px; font-size: 12px; }
-.app-shell:has(.presenter-session) .editor-panel { overflow-y: auto; }
-.app-shell:has(.presenter-session) .preview-layout { flex: none; height: clamp(140px, 25vh, 220px); }
 input[type="checkbox"] { accent-color: var(--cp-accent); width: 20px; height: 20px; margin: 0; flex: none; }
 .editor-layout { flex: 1; min-height: 0; display: grid; grid-template-columns: 244px minmax(0, 1fr); gap: 16px; padding: 0 20px 12px; }
 .videos-panel, .editor-panel { background: var(--cp-surface); border: 1px solid var(--cp-border); border-radius: 16px; padding: 16px; min-height: 0; min-width: 0; display: flex; flex-direction: column; }
@@ -127,6 +115,12 @@ input[type="checkbox"] { accent-color: var(--cp-accent); width: 20px; height: 20
 .video-heading label > span { white-space: nowrap; }
 .video-heading input { width: 100%; }
 .preview-layout { display: flex; flex: 1; min-height: 40px; min-width: 0; }
+.editor-panel:has(.preview-layout.resized) { overflow-y: auto; }
+.preview-layout.resized { flex: none; min-height: 140px; max-height: max(140px, 80vh); }
+.preview-resizer { display: grid; place-items: center; flex: 0 0 12px; cursor: row-resize; touch-action: none; user-select: none; }
+.preview-resizer::after { content: ""; width: 48px; height: 4px; border-radius: 2px; background: var(--cp-border-strong); }
+.preview-resizer:hover, .preview-resizer:focus-visible { background: var(--cp-accent-soft); }
+.preview-resizer:hover::after, .preview-resizer:focus-visible::after { background: var(--cp-accent); }
 .preview-area { position: relative; flex: 1; min-width: 160px; min-height: 40px; background: var(--cp-media-bg); border: 1px solid var(--cp-border); border-radius: .625rem; overflow: hidden; }
 .preview { display: block; position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: var(--cp-media-bg); }
 .notes-resizer { flex: 0 0 12px; cursor: col-resize; touch-action: none; user-select: none; }
@@ -207,8 +201,6 @@ footer { display: flex; justify-content: space-between; gap: 16px; padding: 0 20
 .empty { flex: 1; display: flex; align-items: center; justify-content: center; flex-direction: column; padding: 24px; text-align: center; color: var(--cp-text-muted); }
 code { font-family: Consolas, "Courier New", Courier, monospace; }
 @media (max-width: 1100px) {
-  .presenter-session { grid-template-columns: 120px minmax(0, 1fr) 180px; padding: 8px 12px; gap: 8px; }
-  .audience-preview { width: 120px; height: 90px; }
   .presentation-output { padding-left: 12px; padding-right: 12px; }
   .brand > span { display: none; }
   .editor-layout { grid-template-columns: 212px minmax(0, 1fr); gap: 12px; padding-left: 12px; padding-right: 12px; }

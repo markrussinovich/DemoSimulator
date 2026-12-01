@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } fr
 import type { Cue } from '../../shared/model';
 
 type Props = {
-  duration: number; time: number; cues: Cue[]; selected: string; disabled: boolean;
+  duration: number; time: number; cues: Cue[]; selected: string; disabled: boolean; readOnly?: boolean;
   select: (id: string) => void; seek: (time: number) => void;
   add: (time: number) => void;
   move: (id: string, time: number) => void; remove: (id: string) => void;
@@ -12,7 +12,7 @@ export const formatTime = (time: number) => {
   const minutes = Math.floor(milliseconds / 60000);
   return `${minutes}:${((milliseconds % 60000) / 1000).toFixed(3).padStart(6, '0')}`;
 };
-export function Timeline({ duration, time, cues, selected, disabled, select, seek, add, move, remove }: Props) {
+export function Timeline({ duration, time, cues, selected, disabled, readOnly = false, select, seek, add, move, remove }: Props) {
   const track = useRef<HTMLDivElement>(null);
   const drag = useRef<{ id: string; original: number; pointer: number; x: number; y: number; moved: boolean } | null>(null);
   const scrub = useRef<number | null>(null);
@@ -49,6 +49,7 @@ export function Timeline({ duration, time, cues, selected, disabled, select, see
   };
   const keys = (event: KeyboardEvent, cue?: Cue) => {
     if (disabled) return;
+    if (readOnly) cue = undefined;
     if (event.key === 'Escape' && drag.current) { event.preventDefault(); cancel(); return; }
     if (cue && ['Delete', 'Backspace'].includes(event.key)) { event.preventDefault(); remove(cue.id); return; }
     const delta = event.shiftKey ? 1 : .033;
@@ -62,7 +63,7 @@ export function Timeline({ duration, time, cues, selected, disabled, select, see
     if (cue) move(cue.id, Math.round(value * 1000) / 1000); else seek(value);
   };
   return <div className={`timeline-panel${outside ? ' deleting' : ''}`} aria-label="Video timeline">
-    <div className="timeline-help"><span>Pause points: double-click to add; drag to move/delete</span><span>{outside ? 'Release to delete pause point' : `${cues.length} pause point${cues.length === 1 ? '' : 's'}`}</span></div>
+    <div className="timeline-help"><span>{readOnly ? 'Presentation: scrub or select a pause point to seek' : 'Pause points: double-click to add; drag to move/delete'}</span><span>{outside ? 'Release to delete pause point' : `${cues.length} pause point${cues.length === 1 ? '' : 's'}`}</span></div>
     <div className="timeline-track" ref={track} data-testid="timeline" onPointerDown={event => {
       if (disabled || event.button !== 0 || (event.target as HTMLElement).closest('.pause-marker')) return;
       event.preventDefault();
@@ -72,7 +73,7 @@ export function Timeline({ duration, time, cues, selected, disabled, select, see
     onPointerUp={event => { if (scrub.current === event.pointerId) { endScrub(event); seek(position(event.clientX)); } }}
     onPointerCancel={endScrub} onLostPointerCapture={endScrub} onDragStart={event => event.preventDefault()}
     onDoubleClick={event => {
-      if (disabled || event.button !== 0 || (event.target as HTMLElement).closest('.pause-marker')) return;
+      if (disabled || readOnly || event.button !== 0 || (event.target as HTMLElement).closest('.pause-marker')) return;
       event.preventDefault(); add(position(event.clientX));
     }}>
       <div className="timeline-rail" /><div className="timeline-fill" style={{ width: `${time / duration * 100}%` }} />
@@ -83,12 +84,14 @@ export function Timeline({ duration, time, cues, selected, disabled, select, see
         const markerWidth = Math.min(24, Math.max(4, distance / duration * width - 2));
         return <button key={cue.id} role="slider" aria-label={`Pause point ${index + 1}: ${cue.name}`}
         aria-valuemin={.001} aria-valuemax={duration - .001} aria-valuenow={cue.time} aria-valuetext={formatTime(cue.time)}
-        title={`${cue.name} - ${formatTime(cue.time)}. Drag to move; drag off to delete.`}
+        title={`${cue.name} - ${formatTime(cue.time)}. ${readOnly ? 'Click to seek.' : 'Drag to move; drag off to delete.'}`}
         className={`pause-marker${selected === cue.id ? ' selected' : ''}${drag.current?.id === cue.id && outside ? ' removing' : ''}`}
         style={{ left: `${cue.time / duration * 100}%`, width: markerWidth }} disabled={disabled}
         onKeyDown={event => keys(event, cue)} onPointerDown={event => {
           if (event.button !== 0) return;
-          event.stopPropagation(); event.currentTarget.setPointerCapture(event.pointerId);
+          event.stopPropagation();
+          if (readOnly) { select(cue.id); seek(cue.time); return; }
+          event.currentTarget.setPointerCapture(event.pointerId);
           drag.current = { id: cue.id, original: cue.time, pointer: event.pointerId, x: event.clientX, y: event.clientY, moved: false };
           select(cue.id); seek(cue.time);
         }} onPointerMove={moveMarker} onPointerUp={event => {
