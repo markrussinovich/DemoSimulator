@@ -59,10 +59,11 @@ export function App() {
   const [previewHeight, setPreviewHeight] = useState<number | null>(() => {
     try {
       const height = Number(localStorage.getItem('video-preview-height'));
-      return Number.isFinite(height) && height >= 140 ? height : null;
+      return Number.isFinite(height) && height > 0 ? height : null;
     } catch { return null; }
   });
   const [previewSize, setPreviewSize] = useState(0);
+  const [previewMaxHeight, setPreviewMaxHeight] = useState(() => Math.floor(window.innerHeight * .8));
   const [notesWidth, setNotesWidth] = useState(() => {
     try {
       const width = Number(localStorage.getItem('presenter-notes-width'));
@@ -87,6 +88,8 @@ export function App() {
   const live = usePresentation(presentation, preview, setError);
   const video = presentation ? live.video : catalog.videos.find(video => video.id === project?.videos[selectedIndex]);
   const videoId = video?.id ?? '';
+  const aspectRatio = video ? video.width / video.height : 1;
+  const previewMinHeight = Math.min(140, previewMaxHeight);
   const time = presentation ? live.state.position : editorTime;
   const previewPlaying = presentation ? live.state.state === 'playing' : editorPlaying;
   const activeIndex = presentation ? live.state.index : selectedIndex;
@@ -107,6 +110,19 @@ export function App() {
     observer.observe(previewLayout.current);
     return () => observer.disconnect();
   }, [videoId, session, presentation]);
+  useEffect(() => {
+    const area = preview.current?.parentElement;
+    if (!area) return;
+    const update = () => {
+      const style = getComputedStyle(area);
+      const width = area.getBoundingClientRect().width - parseFloat(style.borderLeftWidth) - parseFloat(style.borderRightWidth);
+      const borders = parseFloat(style.borderTopWidth) + parseFloat(style.borderBottomWidth);
+      setPreviewMaxHeight(Math.max(1, Math.floor(Math.min(window.innerHeight * .8, width / aspectRatio + borders))));
+    };
+    const observer = new ResizeObserver(update);
+    observer.observe(area); window.addEventListener('resize', update); update();
+    return () => { observer.disconnect(); window.removeEventListener('resize', update); };
+  }, [videoId, aspectRatio, session, presentation]);
   useEffect(() => {
     try { localStorage.setItem('presenter-notes-width', String(notesWidth)); } catch { return; }
   }, [notesWidth]);
@@ -230,7 +246,7 @@ export function App() {
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
   };
   const resizePreview = (height: number) => {
-    setPreviewHeight(Math.max(140, Math.min(Math.floor(window.innerHeight * .8), Math.round(height))));
+    setPreviewHeight(Math.max(previewMinHeight, Math.min(previewMaxHeight, Math.round(height))));
   };
   const endPreviewResize = (event: PointerEvent<HTMLDivElement>) => {
     if (previewResize.current?.pointer !== event.pointerId) return;
@@ -413,7 +429,7 @@ export function App() {
               <label><span>Video {activeIndex + 1}</span><input aria-label="Video name" value={video.name} disabled={editingDisabled} maxLength={200} onChange={event => updateVideo({ name: event.target.value })} /></label>
               <button className="notes-toggle" disabled={busy} aria-expanded={notesOpen} aria-controls="presenter-notes" onClick={() => setNotesOpen(!notesOpen)}>Presenter notes</button></div>}
             <div className={`preview-layout${previewHeight === null ? '' : ' resized'}`} ref={previewLayout}
-              style={previewHeight === null ? undefined : { height: previewHeight }}>
+              style={previewHeight === null ? undefined : { height: Math.max(previewMinHeight, Math.min(previewHeight, previewMaxHeight)) }}>
               <div className="preview-area">{video && <video key={`${presentation?.id ?? ''}-${presentation ? activeIndex : ''}-${video.media}`} className="preview"
               aria-label={presentation ? 'Live audience preview' : 'Video preview'} crossOrigin="anonymous" ref={preview} src={mediaUrl(video.media, presentation?.id)} muted disablePictureInPicture
               onClick={() => presentation ? live.command({ kind: 'input', input: 'click' }) : togglePreview()}
@@ -458,7 +474,7 @@ export function App() {
               </>}
             </div>
             <div className="preview-resizer" role="separator" aria-label="Resize video preview" aria-orientation="horizontal"
-              aria-valuemin={140} aria-valuemax={Math.max(140, Math.floor(window.innerHeight * .8))} aria-valuenow={previewSize}
+              aria-valuemin={previewMinHeight} aria-valuemax={previewMaxHeight} aria-valuenow={previewSize}
               aria-disabled={busy} tabIndex={busy ? -1 : 0} title="Drag to resize video preview. Double-click to reset."
               onPointerDown={event => {
                 if (busy || event.button !== 0 || !previewLayout.current) return;

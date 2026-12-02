@@ -912,7 +912,10 @@ test('one main player resizes and controls audience seeking, frame steps, reset,
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(900, 600));
   await expect.poll(() => page.evaluate(() => innerHeight)).toBe(600);
   await divider.press('End');
-  await expect.poll(async () => (await preview.boundingBox())!.height).toBeCloseTo(480, 0);
+  await expect(page.locator('.preview')).toHaveJSProperty('readyState', 4);
+  const fittedHeight = await page.locator('.preview').evaluate((video: HTMLVideoElement) =>
+    Math.min(innerHeight * .8, video.clientWidth * video.videoHeight / video.videoWidth + 2));
+  await expect.poll(async () => Math.abs((await preview.boundingBox())!.height - fittedHeight)).toBeLessThanOrEqual(1);
   await page.getByRole('button', { name: 'Next frame', exact: true }).click();
   await expect.poll(() => page.locator('.preview').evaluate((video: HTMLVideoElement) => video.currentTime)).toBeGreaterThan(0);
   await expect(page.getByRole('button', { name: 'Add pause point', exact: true })).toBeInViewport();
@@ -921,6 +924,44 @@ test('one main player resizes and controls audience seeking, frame steps, reset,
   await divider.dblclick();
   await expect(preview).not.toHaveClass(/resized/);
   expect(await page.evaluate(() => localStorage.getItem('video-preview-height'))).toBeNull();
+});
+test('preview height is capped to the fitted video after restoring, dragging, and changing available width', async () => {
+  await importPlaybackVideo();
+  await saveTo(path.join(root, 'preview-height-cap.demosim'));
+  await page.evaluate(() => localStorage.setItem('video-preview-height', '10000'));
+  await page.reload();
+  await expect(page.getByLabel('Video name', { exact: true })).toHaveValue('playback');
+  await expect(page.locator('.preview')).toHaveJSProperty('readyState', 4);
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1000, 900));
+  await expect.poll(() => page.evaluate(() => innerWidth)).toBe(1000);
+  const preview = page.locator('.preview-layout');
+  const divider = page.getByRole('separator', { name: 'Resize video preview' });
+  const excessHeight = () => page.locator('.preview').evaluate((video: HTMLVideoElement) => {
+    const height = video.parentElement!.getBoundingClientRect().height;
+    const fitted = Math.min(innerHeight * .8, video.clientWidth * video.videoHeight / video.videoWidth + 2);
+    return Math.abs(height - fitted);
+  });
+  await expect.poll(excessHeight).toBeLessThanOrEqual(1);
+  await divider.press('Home');
+  const handle = (await divider.boundingBox())!;
+  await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2 + 1000, { steps: 4 });
+  await page.mouse.up();
+  await expect.poll(excessHeight).toBeLessThanOrEqual(1);
+  const cappedHeight = (await preview.boundingBox())!.height;
+  await divider.press('ArrowDown');
+  await expect.poll(async () => (await preview.boundingBox())!.height).toBe(cappedHeight);
+  await page.getByRole('button', { name: 'Presenter notes', exact: true }).click();
+  await expect.poll(excessHeight).toBeLessThanOrEqual(1);
+  await page.getByRole('separator', { name: 'Resize presenter notes' }).press('End');
+  await expect.poll(excessHeight).toBeLessThanOrEqual(1);
+  expect((await preview.boundingBox())!.height).toBeLessThan(cappedHeight);
+  await page.getByRole('button', { name: 'Presenter notes', exact: true }).click();
+  await expect.poll(excessHeight).toBeLessThanOrEqual(1);
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(900, 600));
+  await expect.poll(() => page.evaluate(() => innerWidth)).toBe(900);
+  await expect.poll(excessHeight).toBeLessThanOrEqual(1);
 });
 test('notes keep fixed spacing, resize within bounds, and remember width across application runs', async () => {
   await importPlaybackVideo();
