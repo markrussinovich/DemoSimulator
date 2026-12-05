@@ -77,9 +77,20 @@ export const presentationCommandSchema = z.discriminatedUnion('kind', [
 ]);
 export type PresentationCommand = z.infer<typeof presentationCommandSchema>;
 export type PresentationDisplay = { id: number; label: string; width: number; height: number };
-export type PresentationSession = { id: string; displayId: number; videos: Video[]; focused: boolean };
+export type PresentationSession = { id: string; displayId: number; videos: Video[]; focused: boolean; local?: boolean; returnOnEnd?: boolean; pauseIndicatorEnabled?: boolean };
 export type PresentationStopped = { id: string; result?: PlaybackResult; reason?: string };
+export type PowerPointPlayback = { workspace: Workspace; session: PresentationSession | null; error?: string };
+export type PowerPointLaunch = { projectId: string; videoId: string };
+export type PowerPointTriggerState = { projectId: string | null; slideshow: boolean; error?: string };
 export interface DemoAPI {
+  powerPointAvailable: boolean;
+  onPowerPointFocusError(listener: (message: string) => void): () => void;
+  startPowerPointDemo(projectId: string, videoId: string, fullscreen: boolean, pauseIndicatorEnabled: boolean): Promise<PowerPointPlayback | null>;
+  armPowerPointTrigger(projectId: string): Promise<Workspace>;
+  disarmPowerPointTrigger(): Promise<void>;
+  powerPointTriggerState(): Promise<PowerPointTriggerState>;
+  onPowerPointTriggerState(listener: (state: PowerPointTriggerState) => void): () => void;
+  onPowerPointSlideLaunch(listener: (launch: PowerPointLaunch) => void): () => void;
   newProject(): Promise<Workspace>;
   openProject(): Promise<Workspace | null>;
   openLegacyWorkspace(): Promise<Workspace | null>;
@@ -101,7 +112,7 @@ export interface DemoAPI {
   publishPresentationState(state: PresentationState): void;
   onPresentationState(listener: (state: PresentationState) => void): () => void;
   onPresentationCommand(listener: (command: PresentationCommand) => void): () => void;
-  stopPresentation(id: string): Promise<void>;
+  stopPresentation(id: string, returnToPowerPoint?: boolean): Promise<void>;
   finishPresentation(id: string, result: PlaybackResult): Promise<void>;
   onPresentationStopped(listener: (event: PresentationStopped) => void): () => void;
 }

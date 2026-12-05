@@ -6,12 +6,12 @@ import { Store } from '../../src/main/store';
 import type { Video } from '../../src/shared/model';
 
 let app: ElectronApplication, page: Page, root: string;
-async function launchApp() {
+async function launchApp(extraArgs: string[] = []) {
   const packaged = process.env.DEMOSIM_PACKAGED === '1';
   app = await electron.launch({
     executablePath: packaged ? process.env.DEMOSIM_EXECUTABLE ?? path.join(process.cwd(), 'release', 'win-unpacked', 'Demo Simulator.exe') : undefined,
     // Keep screenshot colors independent of the monitor's color profile.
-    args: [...(packaged ? [] : ['.']), `--user-data-dir=${path.join(root, 'profile')}`, '--force-color-profile=srgb'], cwd: process.cwd()
+    args: [...(packaged ? [] : ['.']), `--user-data-dir=${path.join(root, 'profile')}`, '--force-color-profile=srgb', ...extraArgs], cwd: process.cwd()
   });
   page = await app.firstWindow();
   page.on('dialog', async dialog => { if (dialog.type() !== 'beforeunload') await dialog.accept(); });
@@ -72,11 +72,473 @@ async function startAudience(button = 'Play project') {
 async function focusSpeaker() {
   await expect.poll(() => app.evaluate(({ BrowserWindow }) => {
     const speaker = BrowserWindow.getAllWindows().find(window => !window.webContents.getURL().includes('audience=1'))!;
+    if (speaker.isMinimized()) speaker.restore();
     speaker.focus(); speaker.webContents.focus();
     return speaker.isFocused();
   })).toBe(true);
   await expect.poll(() => page.evaluate(() => document.hasFocus())).toBe(true);
 }
+async function mockPowerPoint(detected = true, presenter = false) {
+  await app.evaluate(({ screen, dialog }, { detected, presenter }) => {
+    const original = screen.getAllDisplays()[0];
+    const speaker = { ...original, id: -5252, label: 'Presenter monitor' };
+    const audience = { ...original, id: -4242, label: 'Slideshow monitor' };
+    screen.getAllDisplays = () => [speaker, audience];
+    screen.getDisplayMatching = bounds => bounds.x === -12345 ? audience : speaker;
+    screen.screenToDipRect = (_window, bounds) => bounds;
+    const childProcess = process.getBuiltinModule('node:child_process')!;
+    childProcess.powerPointCommands = [];
+    childProcess.powerPointDialogs = [];
+    childProcess.powerPointWindows = detected ? [
+      { handle: '111', pid: 424242, className: 'screenClass', foreground: false, bounds: { x: -12345, y: 0, width: 1920, height: 1080 } },
+      ...(presenter ? [{ handle: '222', pid: 424242, className: 'PodiumParent', foreground: true, bounds: speaker.bounds }] : [])
+    ] : [];
+    const execFile = childProcess.execFile;
+    childProcess.execFile = (file: string, args: string[], options: unknown, callback: (error: null, stdout: string, stderr: string) => void) => {
+      if (!file.toLowerCase().endsWith('\\powershell.exe')) return execFile(file, args, options, callback);
+      const command = Buffer.from(args.at(-1)!, 'base64').toString('utf16le');
+      childProcess.powerPointCommands.push(command);
+      callback(null, command.includes('::Snapshot()') ? JSON.stringify(childProcess.powerPointWindows) : 'true', '');
+    };
+    const showMessageBox = dialog.showMessageBox.bind(dialog);
+    dialog.showMessageBox = async (_window, options) => {
+      if (options.message !== 'Choose the PowerPoint slideshow monitor') return showMessageBox(_window, options);
+      childProcess.powerPointDialogs.push(options.message);
+      throw new Error('Automatic PowerPoint routing must not prompt for a monitor.');
+    };
+    screen.emit('display-added', {}, audience);
+  }, { detected, presenter });
+}
+async function mockSlideObserver() {
+  await app.evaluate(() => {
+    const childProcess = process.getBuiltinModule('node:child_process')!;
+    const { EventEmitter } = process.getBuiltinModule('node:events')!;
+    const { PassThrough } = process.getBuiltinModule('node:stream')!;
+    const spawn = childProcess.spawn;
+    childProcess.slideObserverStopped = false;
+    childProcess.spawn = (file: string, ...args: unknown[]) => {
+      if (!file.toLowerCase().endsWith('\\powershell.exe')) return spawn(file, ...args);
+      const child = new EventEmitter();
+      child.stdout = new PassThrough();
+      child.kill = () => {
+        childProcess.slideObserverStopped = true; child.stdout.destroy(); child.emit('exit', 0); return true;
+      };
+      childProcess.slideObserver = child;
+      process.nextTick(() => child.stdout.write(JSON.stringify({ available: true, slides: [], windows: childProcess.powerPointWindows ?? [] }) + '\n'));
+      return child;
+    };
+  });
+}
+async function sendSlide(slideId: number, texts: string[]) {
+  await app.evaluate((_electron, snapshot) => {
+    const childProcess = process.getBuiltinModule('node:child_process')!;
+    childProcess.slideObserver.stdout.write(JSON.stringify({ ...snapshot, windows: childProcess.powerPointWindows ?? [] }) + '\n');
+  }, { available: true, slides: [{ key: '111', slideId, texts }] });
+}
+test('PowerPoint slide listener respects cancelled saves, disarms on project change, and has no monitor advisory', async () => {
+  test.skip(process.platform !== 'win32');
+  await importPlaybackVideo();
+  await expect(page.getByRole('button', { name: 'Copy PowerPoint link', exact: true })).toHaveCount(0);
+  await mockSlideObserver();
+  await app.evaluate(({ dialog }) => { dialog.showSaveDialog = async () => ({ canceled: true }); });
+  await page.getByRole('button', { name: 'Arm slide listener', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Arm slide listener', exact: true })).toBeEnabled();
+  expect(await app.evaluate(() => !!process.getBuiltinModule('node:child_process')!.slideObserver)).toBe(false);
+  await saveTo(path.join(root, 'Armed.demosim'));
+  await page.getByRole('button', { name: 'Arm slide listener', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Disarm slide listener', exact: true })).toBeEnabled();
+  await expect(page.getByText('Choose another monitor for private presenter controls.', { exact: true })).toHaveCount(0);
+  const armed = (await page.evaluate(() => window.demo.currentProject()))!;
+  await expect(page.evaluate(({ projectId, videoId }) => window.demo.startPowerPointDemo(projectId, videoId, false, true),
+    { projectId: armed.projectId!, videoId: randomUUID() })).rejects.toThrow('not in this project');
+  await page.getByRole('button', { name: 'New project', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Arm slide listener', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'New project', exact: true })).toBeEnabled();
+  expect(await app.evaluate(() => process.getBuiltinModule('node:child_process')!.slideObserverStopped)).toBe(true);
+  await expect(page.evaluate(({ projectId, videoId }) => window.demo.startPowerPointDemo(projectId, videoId, false, true),
+    { projectId: armed.projectId!, videoId: armed.catalog.videos[0].id })).rejects.toThrow('Arm this project');
+});
+test('PowerPoint slide listener disarms when selecting another recovered project', async () => {
+  test.skip(process.platform !== 'win32');
+  const source = await Store.open(path.join(root, 'legacy-slide-listener'));
+  const media = await source.importMedia(path.join(process.cwd(), 'tests', 'e2e', 'playback.webm'), new AbortController().signal, () => {});
+  const video: Video = { id: randomUUID(), name: 'ACI', media: media.media, duration: 5, width: 320, height: 180, cues: [] };
+  const projects = [
+    { id: randomUUID(), name: 'Armed project', videos: [video.id] },
+    { id: randomUUID(), name: 'Other project', videos: [video.id] }
+  ];
+  await source.save({ version: 2, videos: [video], projects });
+  await app.evaluate(({ dialog }, directory) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [directory] });
+  }, source.path);
+  await page.getByRole('button', { name: 'Open a previous-version workspace...', exact: true }).click();
+  await saveTo(path.join(root, 'Recovered.demosim'));
+  await mockSlideObserver();
+  await page.getByRole('button', { name: 'Arm slide listener', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Disarm slide listener', exact: true })).toBeEnabled();
+  await page.getByLabel('Recovered project', { exact: true }).selectOption(projects[1].id);
+  await expect(page.getByRole('button', { name: 'Arm slide listener', exact: true })).toBeVisible();
+  expect(await app.evaluate(() => process.getBuiltinModule('node:child_process')!.slideObserverStopped)).toBe(true);
+});
+test('PowerPoint visible slide text autoplays only the named video and does not restart until re-entered', async () => {
+  test.skip(process.platform !== 'win32');
+  await importPlaybackVideo();
+  await page.getByLabel('Video name', { exact: true }).fill('ACI');
+  await page.getByRole('button', { name: 'Add video', exact: true }).click();
+  await expect(page.locator('.preview')).toHaveJSProperty('readyState', 4);
+  await page.getByLabel('Video name', { exact: true }).fill('Blob rdma');
+  await page.locator('.preview').evaluate((video: HTMLVideoElement) => { video.currentTime = 1; });
+  await page.getByRole('button', { name: 'Add pause point', exact: true }).click();
+  await saveTo(path.join(root, 'Named.demosim'));
+  await mockPowerPoint(true, true);
+  await page.getByLabel('Presentation display', { exact: true }).selectOption('-4242');
+  await mockSlideObserver();
+  await page.getByRole('button', { name: 'Arm slide listener', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Disarm slide listener', exact: true })).toBeEnabled();
+  await sendSlide(1, ['Demo: Unknown']);
+  await expect(page.getByText('Listening for Demo: video name', { exact: true })).toBeVisible();
+  expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)).toBe(1);
+  let opened = app.waitForEvent('window');
+  await sendSlide(2, ['Demo: Blob rdma']);
+  let audience = await opened;
+  await expect(audience.getByTestId('stage')).toHaveAttribute('data-state', 'cue-paused');
+  expect(await audience.evaluate(async () => (await window.demo.currentPresentation())!.videos.map(video => video.name))).toEqual(['Blob rdma']);
+  await expect(page.getByLabel('Video name', { exact: true })).toHaveValue('Blob rdma');
+  await page.getByRole('button', { name: 'Stop presenting', exact: true }).click();
+  await expect(page.getByLabel('Live audience preview', { exact: true })).toHaveCount(0);
+  await sendSlide(2, ['Demo: Blob rdma']);
+  expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)).toBe(1);
+  await sendSlide(3, []);
+  opened = app.waitForEvent('window');
+  await sendSlide(2, ['Demo: Blob rdma']);
+  audience = await opened;
+  await expect(audience.getByTestId('stage')).toHaveAttribute('data-state', 'cue-paused');
+  await page.getByRole('button', { name: 'Disarm slide listener', exact: true }).click();
+  expect(await app.evaluate(() => process.getBuiltinModule('node:child_process')!.slideObserverStopped)).toBe(true);
+  await page.getByRole('button', { name: 'Stop presenting', exact: true }).click();
+});
+for (const fullscreen of [true, false]) test(`PowerPoint slide triggers autoplay locally with fullscreen ${fullscreen}`, async () => {
+  test.skip(process.platform !== 'win32');
+  await importPlaybackVideo();
+  await page.getByLabel('Video name', { exact: true }).fill('ACI');
+  await page.getByRole('button', { name: 'Add video', exact: true }).click();
+  await expect(page.locator('.preview')).toHaveJSProperty('readyState', 4);
+  await page.getByLabel('Video name', { exact: true }).fill('Blob rdma');
+  await page.locator('.preview').evaluate((video: HTMLVideoElement) => { video.currentTime = 1; });
+  await page.getByRole('button', { name: 'Add pause point', exact: true }).click();
+  await saveTo(path.join(root, 'Local.demosim'));
+  await mockPowerPoint();
+  await app.evaluate(({ screen }) => {
+    process.getBuiltinModule('node:child_process')!.powerPointWindows[0].bounds = screen.getAllDisplays()[0].bounds;
+  });
+  if (fullscreen) await app.evaluate(({ screen }) => {
+    const [local, external] = screen.getAllDisplays();
+    screen.getAllDisplays = () => [local];
+    screen.emit('display-removed', {}, external);
+  });
+  else {
+    await page.getByLabel('Fullscreen presentation', { exact: true }).uncheck();
+    await page.getByLabel('Pause/end indicator', { exact: true }).uncheck();
+  }
+  await expect(page.getByLabel('Presentation display', { exact: true })).toHaveValue('');
+  await mockSlideObserver();
+  await page.getByRole('button', { name: 'Arm slide listener', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Disarm slide listener', exact: true })).toBeEnabled();
+  await app.evaluate(({ BrowserWindow }) => {
+    const main = BrowserWindow.getAllWindows()[0];
+    const calls: string[] = [];
+    process.getBuiltinModule('node:child_process')!.powerPointEditorCalls = calls;
+    for (const method of ['show', 'focus', 'restore', 'hide', 'minimize'] as const) {
+      const original = main[method].bind(main);
+      main[method] = () => {
+        calls.push(method === 'minimize' ? `minimize-${main.isVisible() ? 'visible' : 'hidden'}` : method); original();
+      };
+    }
+  });
+  await sendSlide(1, []);
+  const opened = app.waitForEvent('window');
+  await sendSlide(2, ['Demo: Blob rdma']);
+  const audience = await opened;
+  await expect(audience.getByTestId('stage')).toHaveAttribute('data-state', 'cue-paused');
+  await expect(audience.getByTestId('stage')).toHaveAttribute('data-index', '0');
+  await expect(audience.getByTestId('stage')).toHaveAttribute('data-controls-open', 'false');
+  await expect(audience.locator('.playback-indicator:not(.ended)')).toHaveCount(fullscreen ? 1 : 0);
+  expect(await audience.evaluate(async () => (await window.demo.currentPresentation())!.videos.map(video => video.name))).toEqual(['Blob rdma']);
+  expect(await app.evaluate(({ BrowserWindow }) => {
+    const windows = BrowserWindow.getAllWindows();
+    const overlay = windows.find(window => window.webContents.getURL().includes('audience=1'))!;
+    const main = windows.find(window => window !== overlay)!;
+    return { windows: windows.length, fullscreen: overlay.isFullScreen(), topmost: overlay.isAlwaysOnTop(), editorMinimized: main.isMinimized() };
+  })).toEqual({ windows: 2, fullscreen, topmost: true, editorMinimized: true });
+  expect(await app.evaluate(() => process.getBuiltinModule('node:child_process')!.powerPointEditorCalls)).toEqual(['hide', 'minimize-hidden']);
+  expect(await app.evaluate(() => process.getBuiltinModule('node:child_process')!.powerPointDialogs)).toEqual([]);
+  const stage = audience.getByTestId('stage');
+  const drawer = audience.getByRole('region', { name: 'Playback controls', exact: true });
+  const notes = audience.getByRole('complementary', { name: 'Presenter notes', exact: true });
+  await expect.poll(() => audience.evaluate(() => document.hasFocus())).toBe(true);
+  await audience.locator('.stage video').evaluate((video: HTMLVideoElement) => { video.playbackRate = .1; });
+  await audience.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
+  await audience.clock.pauseAt(new Date('2026-01-01T00:00:01Z'));
+  const { width, height } = await audience.evaluate(() => ({ width: innerWidth, height: innerHeight }));
+  await audience.mouse.move(width / 2, height - 2);
+  await audience.clock.runFor(499);
+  await expect(drawer).toHaveCount(0);
+  await audience.clock.runFor(1);
+  await expect(drawer).toBeVisible();
+  await drawer.getByRole('button', { name: 'Play', exact: true }).click();
+  await expect(stage).toHaveAttribute('data-state', 'playing');
+  await audience.clock.runFor(2000);
+  await expect(drawer).toBeVisible();
+  await audience.mouse.move(width / 2, height / 2);
+  await expect(drawer).toHaveCount(0);
+  await expect(stage).toHaveAttribute('data-state', 'playing');
+  await audience.mouse.move(width - 2, height / 2);
+  await audience.clock.runFor(500);
+  await expect(notes).toBeVisible();
+  await expect(stage).toHaveAttribute('data-state', 'manually-paused');
+  await audience.mouse.move(width - 40, height / 2);
+  await audience.clock.runFor(2000);
+  await expect(notes).toBeVisible();
+  await audience.keyboard.press('Space');
+  await expect(stage).toHaveAttribute('data-state', 'playing');
+  await expect(notes).toBeVisible();
+  await audience.mouse.move(width / 2, height / 2);
+  await expect(notes).toHaveCount(0);
+  await expect(stage).toHaveAttribute('data-state', 'playing');
+  await audience.locator('.stage video').evaluate((video: HTMLVideoElement) => { video.playbackRate = 8; });
+  await expect(stage).toHaveAttribute('data-state', 'playlist-ended');
+  await expect(audience.locator('.playback-indicator.ended')).toHaveCount(fullscreen ? 1 : 0);
+  await audience.keyboard.press('Escape');
+  await expect.poll(() => audience.isClosed()).toBe(true);
+  await expect(page.getByLabel('Video name', { exact: true })).toHaveValue('Blob rdma');
+  await expect(page.getByLabel('Presentation display', { exact: true })).toHaveValue('');
+  await expect.poll(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isAlwaysOnTop())).toBe(false);
+  expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isMinimized())).toBe(true);
+  expect(await app.evaluate(() => process.getBuiltinModule('node:child_process')!.powerPointEditorCalls)).toEqual(['hide', 'minimize-hidden']);
+  await expect.poll(() => app.evaluate(() => process.getBuiltinModule('node:child_process')!.powerPointCommands.some((command: string) =>
+    command.includes('::Focus(111, 424242,')))).toBe(true);
+  await page.getByRole('button', { name: 'Disarm slide listener', exact: true }).click();
+  await focusSpeaker();
+  await page.getByRole('button', { name: 'Play project', exact: true }).click();
+  await expect(page.getByTestId('stage')).toHaveAttribute('data-state', 'ready');
+  await page.keyboard.press('Escape');
+});
+test('PowerPoint fullscreen overlay stays hidden until video readiness without a late fullscreen transition', async () => {
+  test.skip(process.platform !== 'win32');
+  await importPlaybackVideo();
+  await page.getByLabel('Video name', { exact: true }).fill('ACI');
+  await page.locator('.preview').evaluate((video: HTMLVideoElement) => { video.currentTime = 1; });
+  await page.getByRole('button', { name: 'Add pause point', exact: true }).click();
+  await saveTo(path.join(root, 'No flash.demosim'));
+  await mockPowerPoint();
+  await mockSlideObserver();
+  await page.getByRole('button', { name: 'Arm slide listener', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Disarm slide listener', exact: true })).toBeEnabled();
+  await app.evaluate(({ app: electronApp, protocol }, fixture) => {
+    const childProcess = process.getBuiltinModule('node:child_process')!;
+    const fs = process.getBuiltinModule('node:fs')!;
+    childProcess.releaseVideoRequests = [];
+    childProcess.videoRequestHeld = false;
+    childProcess.holdVideoRequests = true;
+    protocol.unhandle('demo-media');
+    protocol.handle('demo-media', async () => {
+      childProcess.videoRequestHeld = true;
+      if (childProcess.holdVideoRequests) await new Promise<void>(resolve => childProcess.releaseVideoRequests.push(resolve));
+      return new Response(await fs.promises.readFile(fixture), { headers: { 'Content-Type': 'video/webm' } });
+    });
+    electronApp.once('browser-window-created', (_event, overlay) => {
+      let loaded = false;
+      childProcess.overlayFullscreenChanges = [];
+      overlay.webContents.once('did-finish-load', () => {
+        loaded = true;
+        childProcess.overlayAtLoad = { fullscreen: overlay.isFullScreen(), visible: overlay.isVisible() };
+      });
+      overlay.on('enter-full-screen', () => { if (loaded) childProcess.overlayFullscreenChanges.push('enter'); });
+      overlay.on('leave-full-screen', () => { if (loaded) childProcess.overlayFullscreenChanges.push('leave'); });
+    });
+  }, path.join(process.cwd(), 'tests', 'e2e', 'playback.webm'));
+  await sendSlide(1, []);
+  const opened = app.waitForEvent('window');
+  await sendSlide(2, ['Demo: ACI']);
+  const audience = await opened;
+  await expect.poll(() => app.evaluate(() => process.getBuiltinModule('node:child_process')!.videoRequestHeld)).toBe(true);
+  await expect(audience.getByTestId('stage')).toHaveAttribute('data-state', 'loading');
+  expect(await app.evaluate(({ BrowserWindow }) => {
+    const overlay = BrowserWindow.getAllWindows().find(window => window.webContents.getURL().includes('audience=1'))!;
+    return { fullscreen: overlay.isFullScreen(), visible: overlay.isVisible() };
+  })).toEqual({ fullscreen: true, visible: false });
+  expect(await app.evaluate(() => process.getBuiltinModule('node:child_process')!.overlayAtLoad))
+    .toEqual({ fullscreen: true, visible: false });
+  await app.evaluate(() => {
+    const childProcess = process.getBuiltinModule('node:child_process')!;
+    childProcess.holdVideoRequests = false;
+    for (const release of childProcess.releaseVideoRequests) release();
+  });
+  await expect(audience.getByTestId('stage')).toHaveAttribute('data-state', 'cue-paused');
+  await expect(audience.getByRole('region', { name: 'Playback controls', exact: true })).toHaveCount(0);
+  await expect(audience.getByRole('complementary', { name: 'Presenter notes', exact: true })).toHaveCount(0);
+  expect(await app.evaluate(({ BrowserWindow }) =>
+    BrowserWindow.getAllWindows().find(window => window.webContents.getURL().includes('audience=1'))!.isVisible())).toBe(true);
+  expect(await app.evaluate(() => process.getBuiltinModule('node:child_process')!.overlayFullscreenChanges)).toEqual([]);
+  await audience.keyboard.press('Escape');
+  await expect.poll(() => audience.isClosed()).toBe(true);
+});
+for (const legacy of [false, true]) test(`PowerPoint warm launch prepares legacy cache ${legacy} and reuses observer window detection`, async () => {
+  test.skip(process.platform !== 'win32');
+  await importPlaybackVideo();
+  await saveTo(path.join(root, 'Warm.demosim'));
+  const originalPath = (await page.evaluate(() => window.demo.currentProject()))!.path;
+  const metadataFile = await app.evaluate(({ app }) => process.getBuiltinModule('node:path')!.join(app.getPath('userData'), 'workspace.json'));
+  await app.close();
+  if (legacy) {
+    const metadata = JSON.parse(await fs.readFile(metadataFile, 'utf8'));
+    delete metadata.fileVersion;
+    await fs.writeFile(metadataFile, JSON.stringify(metadata));
+  }
+  await launchApp();
+  await mockPowerPoint();
+  await mockSlideObserver();
+  await page.getByRole('button', { name: 'Arm slide listener', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Disarm slide listener', exact: true })).toBeEnabled();
+  await expect(page.locator('.preview')).toHaveJSProperty('readyState', 4);
+  const preparedPath = (await page.evaluate(() => window.demo.currentProject()))!.path;
+  expect(preparedPath === originalPath).toBe(!legacy);
+  await sendSlide(1, []);
+  const opened = app.waitForEvent('window');
+  const started = Date.now();
+  await sendSlide(2, ['Demo: playback']);
+  const audience = await opened;
+  await expect(audience.getByTestId('stage')).toHaveAttribute('data-state', 'playing');
+  console.log(`PowerPoint warm trigger to playback: ${Date.now() - started} ms (observer layout reused)`);
+  expect((await page.evaluate(() => window.demo.currentProject()))!.path).toBe(preparedPath);
+  expect(await app.evaluate(() => process.getBuiltinModule('node:child_process')!.powerPointCommands)).toEqual([]);
+  await audience.keyboard.press('Escape');
+  await expect.poll(() => audience.isClosed()).toBe(true);
+});
+test('PowerPoint slide launch reloads a saved file changed outside the app instead of using stale media', async () => {
+  test.skip(process.platform !== 'win32');
+  await importPlaybackVideo();
+  const file = path.join(root, 'Changed.demosim');
+  await saveTo(file);
+  const original = (await page.evaluate(() => window.demo.currentProject()))!;
+  await mockPowerPoint();
+  await mockSlideObserver();
+  await page.getByRole('button', { name: 'Arm slide listener', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Disarm slide listener', exact: true })).toBeEnabled();
+  const source = await Store.open(path.join(root, 'replacement'));
+  const media = await source.importMedia(path.join(process.cwd(), 'tests', 'e2e', 'playback.webm'), new AbortController().signal, () => {});
+  const video: Video = { id: original.catalog.videos[0].id, name: 'Updated saved video', media: media.media, duration: 5, width: 320, height: 180,
+    cues: [{ id: randomUUID(), name: 'Pause', time: 1 }] };
+  const project = { id: original.projectId!, name: 'Updated saved project', videos: [video.id] };
+  await source.save({ version: 2, videos: [video], projects: [project] });
+  await source.exportBundle(project.id, file, new AbortController().signal, () => {});
+  await sendSlide(1, []);
+  const opened = app.waitForEvent('window');
+  await sendSlide(2, ['Demo: playback']);
+  const audience = await opened;
+  await expect(audience.getByTestId('stage')).toHaveAttribute('data-state', 'cue-paused');
+  expect((await page.evaluate(() => window.demo.currentProject()))!.path).not.toBe(original.path);
+  expect(await audience.evaluate(async () => (await window.demo.currentPresentation())!.videos.map(video => video.name))).toEqual(['Updated saved video']);
+  await audience.keyboard.press('Escape');
+  await expect.poll(() => audience.isClosed()).toBe(true);
+});
+for (const input of ['click', 'a', 'ArrowRight']) test(`PowerPoint finished video returns to slideshow on ${input}`, async () => {
+  test.skip(process.platform !== 'win32');
+  await importPlaybackVideo();
+  await saveTo(path.join(root, 'Return.demosim'));
+  await mockPowerPoint();
+  await mockSlideObserver();
+  await page.getByRole('button', { name: 'Arm slide listener', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Disarm slide listener', exact: true })).toBeEnabled();
+  await sendSlide(1, []);
+  const opened = app.waitForEvent('window');
+  await sendSlide(2, ['Demo: playback']);
+  const audience = await opened;
+  await expect(audience.getByTestId('stage')).toHaveAttribute('data-state', 'playlist-ended');
+  await expect(audience.locator('.playback-indicator.ended')).toHaveCount(1);
+  expect(audience.isClosed()).toBe(false);
+  if (input === 'click') await audience.getByTestId('stage').click({ position: { x: 10, y: 10 } });
+  else {
+    await audience.keyboard.down(input);
+    expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)).toBe(2);
+    expect(await app.evaluate(() => process.getBuiltinModule('node:child_process')!.powerPointCommands.some((command: string) =>
+      command.includes('::Focus(')))).toBe(false);
+    await audience.keyboard.up(input);
+  }
+  await expect.poll(() => audience.isClosed()).toBe(true);
+  expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isMinimized())).toBe(true);
+  await expect.poll(() => app.evaluate(() => process.getBuiltinModule('node:child_process')!.powerPointCommands.some((command: string) =>
+    command.includes('::Focus(111, 424242,')))).toBe(true);
+});
+test('PowerPoint Presenter View automatically routes both monitors, autoplays, and restores presenter focus', async () => {
+  test.skip(process.platform !== 'win32');
+  await importPlaybackVideo();
+  await page.locator('.preview').evaluate((video: HTMLVideoElement) => { video.currentTime = 1; });
+  await page.getByRole('button', { name: 'Add pause point', exact: true }).click();
+  const file = path.join(root, 'PowerPoint.demosim'); await saveTo(file);
+  await mockPowerPoint(true, true);
+  await expect(page.getByLabel('Presentation display', { exact: true })).toHaveValue('');
+  await mockSlideObserver();
+  await page.getByRole('button', { name: 'Arm slide listener', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Disarm slide listener', exact: true })).toBeEnabled();
+  await sendSlide(1, []);
+  const opened = app.waitForEvent('window');
+  await sendSlide(2, ['Demo: playback']);
+  const audience = await opened;
+  await expect(audience.getByTestId('stage')).toHaveAttribute('data-state', 'cue-paused');
+  await expect.poll(() => audience.locator('video').evaluate((video: HTMLVideoElement) => video.currentTime)).toBeCloseTo(1, 2);
+  await expect(page.getByLabel('Presentation display', { exact: true })).toHaveValue('-4242');
+  await expect(page.getByRole('textbox', { name: 'Presenter notes', exact: true })).toBeVisible();
+  await expect(page.getByLabel('Live audience preview', { exact: true })).toHaveCount(1);
+  await expect(audience.locator('body')).toHaveText('');
+  await expect(audience.locator('.playback-indicator')).toHaveCount(0);
+  expect(await audience.evaluate(async () => {
+    const session = (await window.demo.currentPresentation())!;
+    return { local: session.local, displayId: session.displayId };
+  })).toEqual({ local: false, displayId: -4242 });
+  expect(await app.evaluate(({ screen, BrowserWindow }) => {
+    const main = BrowserWindow.getAllWindows().find(window => !window.webContents.getURL().includes('audience=1'))!;
+    return screen.getDisplayMatching(main.getBounds()).id;
+  })).toBe(-5252);
+  expect(await app.evaluate(() => process.getBuiltinModule('node:child_process')!.powerPointDialogs)).toEqual([]);
+  await focusSpeaker();
+  await page.getByRole('button', { name: 'Stop presenting', exact: true }).click();
+  await expect(page.getByLabel('Live audience preview', { exact: true })).toHaveCount(0);
+  await expect.poll(() => app.evaluate(() => process.getBuiltinModule('node:child_process')!.powerPointCommands.some((command: string) =>
+    command.includes('::Focus(222, 424242,')))).toBe(true);
+  expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isAlwaysOnTop())).toBe(false);
+});
+for (const layout of ['no-presenter', 'same-monitor', 'unavailable'] as const) test(`PowerPoint ${layout} layout automatically uses single-screen playback despite a selected extended output`, async () => {
+  test.skip(process.platform !== 'win32');
+  await importPlaybackVideo();
+  await page.locator('.preview').evaluate((video: HTMLVideoElement) => { video.currentTime = 1; });
+  await page.getByRole('button', { name: 'Add pause point', exact: true }).click();
+  const file = path.join(root, 'Single screen.demosim'); await saveTo(file);
+  await mockPowerPoint(layout !== 'unavailable', layout === 'same-monitor');
+  if (layout === 'same-monitor') await app.evaluate(() => {
+    const windows = process.getBuiltinModule('node:child_process')!.powerPointWindows;
+    windows[1].bounds = windows[0].bounds;
+  });
+  await page.getByLabel('Presentation display', { exact: true }).selectOption('-4242');
+  await mockSlideObserver();
+  await page.getByRole('button', { name: 'Arm slide listener', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Disarm slide listener', exact: true })).toBeEnabled();
+  await sendSlide(1, []);
+  const opened = app.waitForEvent('window');
+  await sendSlide(2, ['Demo: playback']);
+  const audience = await opened;
+  await expect(audience.getByTestId('stage')).toHaveAttribute('data-state', 'cue-paused');
+  await expect(page.getByLabel('Presentation display', { exact: true })).toHaveValue('');
+  await expect(page.getByLabel('Video name', { exact: true })).toHaveValue('playback');
+  await expect(audience.locator('.playback-indicator:not(.ended)')).toHaveCount(1);
+  expect(await audience.evaluate(async () => {
+    const session = (await window.demo.currentPresentation())!;
+    return { local: session.local, displayId: session.displayId };
+  })).toEqual({ local: true, displayId: layout === 'unavailable' ? -5252 : -4242 });
+  expect(await app.evaluate(() => process.getBuiltinModule('node:child_process')!.powerPointDialogs)).toEqual([]);
+  await audience.keyboard.press('Escape');
+  await expect.poll(() => audience.isClosed()).toBe(true);
+});
 test('main player controls audience playback, keeps notes private, and restores editing on stop', async () => {
   await importPlaybackVideo();
   await page.getByLabel('Video name', { exact: true }).fill('First clip');
@@ -1357,6 +1819,11 @@ test(`presentation edge dwell opens panels after half a second and dismisses wit
   await page.mouse.move(width / 2, height - 45);
   await page.clock.runFor(1200);
   await expect(drawer).toBeVisible();
+  await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+  await page.clock.runFor(1200);
+  await expect(drawer).toBeVisible();
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect(drawer).toBeVisible();
   await page.mouse.move(width / 2, height / 2);
   await expect(drawer).toHaveCount(0);
   await expect(stage).toHaveAttribute('data-state', 'manually-paused');
@@ -1383,8 +1850,10 @@ test(`presentation edge dwell opens panels after half a second and dismisses wit
   await expect(notes).toBeVisible();
   await page.keyboard.press('Space');
   await expect(stage).toHaveAttribute('data-state', 'playing');
-  await expect(notes).toHaveCount(0);
+  await expect(notes).toBeVisible();
   await page.clock.runFor(1500);
+  await expect(notes).toBeVisible();
+  await page.mouse.move(width / 2, height / 2);
   await expect(notes).toHaveCount(0);
   await page.mouse.move(width / 2, height - 2);
   await page.clock.runFor(250);
@@ -1446,6 +1915,8 @@ test('presentation hover notes follow pause overrides, inherited defaults, and b
   }
   await notes.getByRole('button', { name: 'Play', exact: true }).click();
   await expect(stage).toHaveAttribute('data-state', 'playing');
+  await expect(notes).toBeVisible();
+  await page.mouse.move(width / 2, height / 2);
   await expect(notes).toHaveCount(0);
   await page.keyboard.press('Escape');
 });

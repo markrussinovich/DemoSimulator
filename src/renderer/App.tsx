@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent } from 'react';
-import { mediaUrl, type Catalog, type PlaybackResult, type PresentationDisplay, type PresentationSession, type Video, type Workspace } from '../shared/model';
+import { mediaUrl, type Catalog, type PlaybackResult, type PresentationDisplay, type PresentationSession, type Video, type Workspace,
+  type PowerPointLaunch, type PowerPointTriggerState } from '../shared/model';
 import { Player } from './player/Player';
 import { usePresentation } from './player/usePresentation';
 import { selectionAfterPlayback } from './player/controller';
@@ -55,6 +56,8 @@ export function App() {
   const [editorTime, setTime] = useState(0);
   const [editorPlaying, setPreviewPlaying] = useState(false);
   const [help, setHelp] = useState(false);
+  const [powerPointLaunch, setPowerPointLaunch] = useState<PowerPointLaunch | null>(null);
+  const [powerPointTrigger, setPowerPointTrigger] = useState<PowerPointTriggerState>({ projectId: null, slideshow: false });
   const [notesOpen, setNotesOpen] = useState(false);
   const [previewHeight, setPreviewHeight] = useState<number | null>(() => {
     try {
@@ -150,12 +153,24 @@ export function App() {
     setCueId(''); setTime(0); setError(value?.recovery ?? ''); setPreviewPlaying(false);
   };
   useEffect(() => {
-    window.demo.currentProject().then(value => { if (value) install(value); }).catch(error => setError(String(error))).finally(() => setBusy(false));
-    return window.demo.onProgress(message => {
+    void window.demo.currentProject().then(value => { if (value) install(value); }).catch(error => setError(String(error)))
+      .finally(() => setBusy(false));
+    const unsubscribeSlide = window.demo.onPowerPointSlideLaunch(setPowerPointLaunch);
+    const unsubscribeTrigger = window.demo.onPowerPointTriggerState(state => {
+      setPowerPointTrigger(state); if (state.error) setError(state.error);
+    });
+    void window.demo.powerPointTriggerState().then(setPowerPointTrigger).catch(error => setError(String(error)));
+    const unsubscribeFocus = window.demo.onPowerPointFocusError(setError);
+    const unsubscribeProgress = window.demo.onProgress(message => {
       setProgress(message);
       if (message) setShowProgress(true);
     });
+    return () => { unsubscribeSlide(); unsubscribeTrigger(); unsubscribeFocus(); unsubscribeProgress(); };
   }, []);
+  useEffect(() => {
+    if (!busy && powerPointTrigger.projectId && powerPointTrigger.projectId !== projectId)
+      void window.demo.disarmPowerPointTrigger().catch(error => setError(String(error)));
+  }, [busy, projectId, powerPointTrigger.projectId]);
   useEffect(() => {
     const update = (values: PresentationDisplay[]) => {
       setDisplays(values);
@@ -327,6 +342,29 @@ export function App() {
     }
   });
   useEffect(() => {
+    if (!powerPointLaunch || busy) return;
+    setPowerPointLaunch(null);
+    void run(async () => {
+      if (!discard()) return;
+      if (session || presentationRef.current) {
+        if (!window.confirm('Stop the current playback and launch the slide demo?')) return;
+        if (presentationRef.current) await window.demo.stopPresentation(presentationRef.current.id, false);
+        if (session) { await window.demo.fullscreen(false); setSession(null); }
+        presentationRef.current = null; setPresentation(null);
+      }
+      const result = await window.demo.startPowerPointDemo(powerPointLaunch.projectId, powerPointLaunch.videoId, fullscreen, pauseIndicatorEnabled);
+      if (!result) return;
+      install(result.workspace);
+      if (!result.session) throw new Error(result.error ?? 'Could not start demo playback.');
+      const videos = result.session.videos;
+      const project = result.workspace.catalog.projects.find(project => project.id === result.workspace.projectId)!;
+      playbackOrigin.current = { projectId: project.id, videos: [...project.videos], start: Math.max(0, project.videos.indexOf(videos[0].id)) };
+      presentationRef.current = result.session; setPresentation(result.session);
+      setDisplayId(result.session.local ? null : result.session.displayId);
+      setNotesOpen(true);
+    }, false);
+  }, [powerPointLaunch, busy]);
+  useEffect(() => {
     const key = (event: globalThis.KeyboardEvent) => {
       if (session || busy || !(event.ctrlKey || event.metaKey)) return;
       if (event.key.toLowerCase() === 's') { event.preventDefault(); void run(async () => { await save(event.shiftKey); }); }
@@ -371,10 +409,22 @@ export function App() {
         onChange={event => setDisplayId(event.target.value === '' ? null : Number(event.target.value))}>
         <option value="">This window</option>{displays.map(display => <option key={display.id} value={display.id}>{display.label} ({display.width} x {display.height})</option>)}
       </select></label>
+        {window.demo.powerPointAvailable && <button disabled={busy || (!powerPointTrigger.projectId && (!ordered.length || !!presentation))}
+          title="Listen for visible Demo: video name text in PowerPoint. Demo Simulator must already be running."
+          onClick={() => void run(async () => {
+            if (powerPointTrigger.projectId) { await window.demo.disarmPowerPointTrigger(); return; }
+            if (!project || (dirty && !await save())) return;
+            const value = await window.demo.armPowerPointTrigger(project.id);
+            setDocument(value); setCatalog(value.catalog); setSaved(JSON.stringify(value.catalog));
+            const count = value.catalog.projects.find(item => item.id === project.id)?.videos.length ?? 0;
+            setSelectedIndex(index => Math.max(0, Math.min(index, count - 1)));
+          }, false)}>{powerPointTrigger.projectId ? 'Disarm slide listener' : 'Arm slide listener'}</button>}
+        {powerPointTrigger.projectId && <span role="status">{powerPointTrigger.slideshow
+          ? 'Listening for Demo: video name' : 'Slide listener armed; waiting for PowerPoint slideshow'}</span>}
         <label className="fullscreen-option" title="Single-screen playback: orange at pause points, red at video end.">Pause/end indicator<input
           aria-label="Pause/end indicator" type="checkbox" checked={displayId === null && pauseIndicatorEnabled} disabled={busy || displayId !== null}
           onChange={event => setPauseIndicatorEnabled(event.target.checked)} /></label>
-        <span>{displayId === null ? 'Choose another monitor for private presenter controls.' : 'Audience: fullscreen video only. Main player controls playback.'}</span></div>
+        {displayId !== null && <span>Audience: fullscreen video only. Main player controls playback.</span>}</div>
       {catalog.projects.length > 1 && <div className="legacy-projects"><label>Recovered project <select aria-label="Recovered project" value={projectId} disabled={editingDisabled} onChange={event => {
         preview.current?.pause(); setProjectId(event.target.value); setSelectedIndex(0);
         setDocument(current => current ? { ...current, filePath: undefined } : null);

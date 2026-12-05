@@ -8,5 +8,7 @@ export function Audience() {
   const exit = useCallback((result: PlaybackResult) => {
     if (session) void window.demo.finishPresentation(session.id, result);
   }, [session]);
-  return session ? <Player projects={session.videos} audienceId={session.id} initialFocus={session.focused} exit={exit} /> : <div className="stage" />;
+  return session ? <Player projects={session.videos} audienceId={session.id} initialFocus={session.focused}
+    returnOnEnd={session.returnOnEnd} controlsEnabled={session.local === true}
+    pauseIndicatorEnabled={session.pauseIndicatorEnabled} exit={exit} /> : <div className="stage" />;
 }

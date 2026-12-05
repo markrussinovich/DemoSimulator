@@ -1,11 +1,13 @@
 import { app, BrowserWindow, dialog, ipcMain, protocol, screen, session, shell } from 'electron';
 import path from 'node:path';
-import { promises as fs, createReadStream } from 'node:fs';
+import { promises as fs, createReadStream, type Stats } from 'node:fs';
 import { Readable } from 'node:stream';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, createHash } from 'node:crypto';
 import { Store } from './store';
+import { focusPowerPoint, powerPointWindows,
+  PowerPointSlideTrigger, watchPowerPointSlides, type PowerPointWindow } from './powerpoint';
 import { catalogSchema, playbackResultSchema, presentationCommandSchema, presentationStateSchema, videoSchema,
-  type Catalog, type PlaybackResult, type PresentationSession, type PresentationState, type Workspace } from '../shared/model';
+  type Catalog, type PlaybackResult, type PresentationSession, type PresentationState, type Workspace, type PowerPointTriggerState } from '../shared/model';
 
 // Keep fullscreen controls above video instead of using a separate Windows video overlay.
 if (process.platform === 'win32') app.commandLine.appendSwitch('disable_direct_composition_video_overlays', '1');
@@ -15,8 +17,13 @@ if (profileArgument) app.setPath('userData', path.resolve(profileArgument.slice(
 const locked = app.requestSingleInstanceLock();
 if (!locked) app.quit();
 let window: BrowserWindow;
+let slideListenerReady = false;
+if (locked) app.on('second-instance', () => {
+  if (window && !window.isDestroyed()) { if (window.isMinimized()) window.restore(); window.show(); window.focus(); }
+});
 let store: Store | undefined;
 let projectFile: string | undefined;
+let projectFileVersion: { file: string; catalog: string } | undefined;
 let selectedProjectId: string | undefined;
 let restoring: Promise<void> = Promise.resolve();
 let busy = false;
@@ -24,8 +31,21 @@ let cancellation: AbortController | undefined;
 let presentation: {
   session: PresentationSession; window: BrowserWindow; source: Store; media: Map<string, string>;
   state?: PresentationState; stop?: Promise<void>; finishStop?: () => void; timeout?: ReturnType<typeof setTimeout>;
+  autoStart?: boolean; readyToShow?: boolean; powerPointReturn?: PowerPointWindow; returnFocus?: boolean;
 } | undefined;
 let focusTimer: ReturnType<typeof setTimeout> | undefined;
+let powerPointFocus: AbortController | undefined;
+let powerPointTrigger: { projectId: string; file: string; stop: () => void; windows: PowerPointWindow[] } | undefined;
+let triggerState: PowerPointTriggerState = { projectId: null, slideshow: false };
+function publishTriggerState(state: PowerPointTriggerState) {
+  triggerState = state;
+  if (window && !window.isDestroyed()) window.webContents.send('powerpoint:trigger-state', state);
+}
+function disarmPowerPointTrigger(error?: string) {
+  powerPointTrigger?.stop(); powerPointTrigger = undefined;
+  if (window && !window.isDestroyed()) window.webContents.setBackgroundThrottling(true);
+  publishTriggerState({ projectId: null, slideshow: false, error });
+}
 const applicationFocused = () => !!((window && !window.isDestroyed() && window.isFocused()) ||
   (presentation && !presentation.window.isDestroyed() && presentation.window.isFocused()));
 function sendFocus() {
@@ -39,20 +59,45 @@ function queueFocus() {
   focusTimer = setTimeout(sendFocus, 0);
 }
 function presentationDisplays() {
-  const speaker = screen.getDisplayMatching(window.getBounds()).id;
+  const speaker = screen.getDisplayMatching(window.isMinimized() ? window.getNormalBounds() : window.getBounds()).id;
   return screen.getAllDisplays().filter(display => display.id !== speaker).map(display => ({
     id: display.id, label: display.label || `Display ${display.id}`, width: display.size.width, height: display.size.height
   }));
 }
+function autoStartPresentation() {
+  const current = presentation;
+  if (!current?.autoStart || current.state?.state !== 'ready' || !current.readyToShow) return;
+  if (!current.window.isVisible()) { current.window.show(); current.window.focus(); }
+  if (applicationFocused()) {
+    current.autoStart = false;
+    sendFocus();
+    current.window.webContents.send('presentation:command', { kind: 'input', input: 'space' });
+  }
+}
+function restorePowerPointFocus(returnWindow: PowerPointWindow) {
+  powerPointFocus?.abort();
+  const controller = new AbortController(); powerPointFocus = controller;
+  void focusPowerPoint(returnWindow, controller.signal).then(restored => {
+    if (!controller.signal.aborted && !restored && !window.isDestroyed() && applicationFocused())
+      window.webContents.send('powerpoint:focus-error', 'PowerPoint is still open. Switch back to it to continue the slideshow.');
+  }).catch(() => {
+    if (!controller.signal.aborted && !window.isDestroyed() && applicationFocused())
+      window.webContents.send('powerpoint:focus-error', 'Could not restore PowerPoint focus. Switch back to its slideshow to continue.');
+  });
+}
 function closePresentation(reason?: string, result?: PlaybackResult) {
   const current = presentation;
   if (!current) return;
+  const returnFocus = current.returnFocus && current.powerPointReturn && applicationFocused();
   presentation = undefined;
   clearTimeout(current.timeout);
   if (!current.window.isDestroyed()) { current.window.hide(); current.window.destroy(); }
   if (!window.isDestroyed()) window.webContents.send('presentation:stopped', {
     id: current.session.id, result: result ?? (current.state && { index: current.state.index, state: current.state.state }), reason
   });
+  if (returnFocus) {
+    restorePowerPointFocus(current.powerPointReturn!);
+  }
   current.finishStop?.();
   if (store?.path !== current.source.path) setTimeout(() => { void removeDraft(current.source); }, 250).unref();
   queueFocus();
@@ -78,7 +123,17 @@ const requiredStore = () => { if (!store) throw new Error('Create or open a proj
 const snapshot = (): Workspace | null => store ? { ...store.snapshot(), filePath: projectFile, projectId: selectedProjectId } : null;
 async function remember() {
   await fs.mkdir(app.getPath('userData'), { recursive: true });
-  await fs.writeFile(path.join(app.getPath('userData'), 'workspace.json'), JSON.stringify({ path: requiredStore().path, filePath: projectFile, projectId: selectedProjectId }));
+  await fs.writeFile(path.join(app.getPath('userData'), 'workspace.json'), JSON.stringify({
+    path: requiredStore().path, filePath: projectFile, projectId: selectedProjectId, fileVersion: projectFileVersion
+  }));
+}
+function fileVersion(stat: Stats) { return `${stat.size}:${stat.mtimeMs}:${stat.birthtimeMs}:${stat.ino}`; }
+function catalogVersion(source: Store) {
+  return createHash('sha256').update(JSON.stringify(source.snapshot().catalog)).digest('hex');
+}
+function canReuseProject(file: string, stat: Stats) {
+  return !!store && !store.snapshot().recovery && projectFile?.toLowerCase() === file.toLowerCase() &&
+    projectFileVersion?.file === fileVersion(stat) && projectFileVersion.catalog === catalogVersion(store);
 }
 async function draft() {
   const directory = path.join(app.getPath('userData'), 'projects', randomUUID());
@@ -91,13 +146,95 @@ async function removeDraft(previous: Store) {
     !/^[a-f0-9-]{36}$/.test(path.basename(previous.path))) return;
   await fs.rm(previous.path, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }).catch(() => {});
 }
-async function activate(next: Store, filePath?: string) {
+async function activate(next: Store, filePath?: string, version?: string) {
   const previous = store;
   store = next; projectFile = filePath;
+  projectFileVersion = version ? { file: version, catalog: catalogVersion(next) } : undefined;
   selectedProjectId = next.snapshot().catalog.projects[0]?.id;
+  if (powerPointTrigger && (powerPointTrigger.file !== filePath || powerPointTrigger.projectId !== selectedProjectId)) disarmPowerPointTrigger();
   await remember();
   if (previous && previous.path !== next.path) await removeDraft(previous);
   return snapshot();
+}
+
+async function loadProjectFile(file: string, signal: AbortSignal) {
+  progress('Loading...');
+  const next = await draft();
+  try {
+    await next.importBundle(file, false, signal, progress);
+    if (!next.snapshot().catalog.projects.length) throw new Error('This file contains no projects.');
+  } catch (error) { await removeDraft(next); throw error; }
+  return next;
+}
+async function openProjectFile(file: string, signal: AbortSignal) {
+  const stat = await fs.stat(file);
+  return (await activate(await loadProjectFile(file, signal), file, fileVersion(stat)))!;
+}
+
+async function startPresentation(displayId: number, value: unknown, powerPointReturn?: PowerPointWindow, autoStart = false, localFullscreen?: boolean, pauseIndicatorEnabled = true) {
+  if (presentation) throw new Error('Stop the current presentation before starting another.');
+  powerPointFocus?.abort();
+  const display = screen.getAllDisplays().find(display => display.id === displayId);
+  const local = localFullscreen !== undefined;
+  if (!display || (!local && !presentationDisplays().some(display => display.id === displayId)))
+    throw new Error('Choose a connected monitor other than the presenter monitor.');
+  const videos = videoSchema.array().min(1).max(10000).parse(value);
+  const source = requiredStore();
+  const media = new Map(await Promise.all([...new Set(videos.map(video => video.media))].map(async media => [media, await source.mediaPath(media)] as const)));
+  const normal = window.getNormalBounds();
+  const windowed = screen.getDisplayMatching(normal).id === display.id ? normal : {
+    x: display.workArea.x, y: display.workArea.y,
+    width: Math.min(normal.width, display.workArea.width), height: Math.min(normal.height, display.workArea.height)
+  };
+  const audience = new BrowserWindow({
+    ...(local && !localFullscreen ? windowed : display.bounds),
+    show: false, frame: false, fullscreen: autoStart && (localFullscreen ?? true),
+    autoHideMenuBar: true, skipTaskbar: autoStart, title: 'Demo Simulator - Audience',
+    backgroundColor: '#000000',
+    webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false,
+      sandbox: true, backgroundThrottling: false }
+  });
+  audience.setMenu(null);
+  audience.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  audience.webContents.on('will-navigate', event => event.preventDefault());
+  const session: PresentationSession = { id: randomUUID(), displayId, videos, focused: applicationFocused(), local, returnOnEnd: autoStart, pauseIndicatorEnabled };
+  presentation = { session, window: audience, source, media, autoStart, powerPointReturn, returnFocus: true };
+  audience.once('ready-to-show', () => {
+    if (presentation?.window !== audience) return;
+    presentation.readyToShow = true; autoStartPresentation();
+  });
+  if (autoStart) {
+    window.hide();
+    window.minimize();
+    audience.setAlwaysOnTop(true, 'screen-saver');
+  }
+  audience.on('focus', sendFocus); audience.on('blur', queueFocus);
+  audience.on('closed', () => { if (presentation?.window === audience) closePresentation(); });
+  audience.webContents.on('render-process-gone', () => {
+    if (presentation?.window === audience) closePresentation('Audience playback stopped unexpectedly. Start the presentation again.');
+  });
+  try {
+    await audience.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'), { query: { audience: '1' } });
+    if (presentation?.window !== audience) throw new Error('The audience display was closed while starting.');
+    if (!autoStart) { audience.setFullScreen(localFullscreen ?? true); audience.showInactive(); }
+    sendFocus(); autoStartPresentation();
+    return session;
+  } catch (error) {
+    if (presentation?.window === audience) { presentation.returnFocus = false; closePresentation(); }
+    if (autoStart && !window.isDestroyed()) { window.restore(); window.show(); window.focus(); }
+    throw error;
+  }
+}
+
+function powerPointOutput() {
+  const displays = screen.getAllDisplays();
+  const detected = powerPointWindows(powerPointTrigger?.windows ?? []);
+  const current = screen.getDisplayMatching(window.getNormalBounds());
+  const audience = detected ? screen.getDisplayMatching(screen.screenToDipRect(null, detected.slideshow.bounds)) : current;
+  const presenter = detected?.presenter && screen.getDisplayMatching(screen.screenToDipRect(null, detected.presenter.bounds));
+  const speaker = displays.find(display => display.id === presenter?.id && display.id !== audience.id);
+  const local = !speaker;
+  return { audience, speaker: speaker ?? current, local, returnWindow: local ? detected?.slideshow : detected?.presenter };
 }
 
 async function createWindow() {
@@ -106,6 +243,7 @@ async function createWindow() {
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true }
   });
   window.setMenu(null);
+  window.webContents.on('did-start-loading', () => { slideListenerReady = false; });
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   window.webContents.on('will-navigate', event => event.preventDefault());
   window.webContents.on('will-prevent-unload', event => {
@@ -125,11 +263,12 @@ async function createWindow() {
   window.on('focus', sendFocus);
   window.on('move', () => {
     if (window.isDestroyed()) return;
-    if (presentation?.session.displayId === screen.getDisplayMatching(window.getBounds()).id)
+    if (presentation && !presentation.session.local &&
+      presentation.session.displayId === screen.getDisplayMatching(window.isMinimized() ? window.getNormalBounds() : window.getBounds()).id)
       closePresentation('Presenter window moved to the audience display. Presentation stopped.');
     window.webContents.send('presentation:displays', presentationDisplays());
   });
-  window.on('closed', () => closePresentation());
+  window.on('closed', () => { disarmPowerPointTrigger(); closePresentation(); });
   await window.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
 }
 if (locked) app.whenReady().then(async () => {
@@ -171,13 +310,7 @@ if (locked) app.whenReady().then(async () => {
   ipcMain.handle('project:open', () => operation(async signal => {
     const result = await dialog.showOpenDialog(window, { title: 'Open demo project', filters: [{ name: 'Demo Simulator project', extensions: ['demosim'] }], properties: ['openFile'] });
     if (result.canceled) return null;
-    progress('Loading...');
-    const next = await draft();
-    try {
-      await next.importBundle(result.filePaths[0], false, signal, progress);
-      if (!next.snapshot().catalog.projects.length) throw new Error('This file contains no projects.');
-    } catch (error) { await removeDraft(next); throw error; }
-    return activate(next, result.filePaths[0]);
+    return openProjectFile(result.filePaths[0], signal);
   }));
   ipcMain.handle('project:legacy', () => operation(async signal => {
     const result = await dialog.showOpenDialog(window, { title: 'Open previous-version workspace folder', properties: ['openDirectory'] });
@@ -207,6 +340,8 @@ if (locked) app.whenReady().then(async () => {
     await requiredStore().exportBundle(id, destination, signal, progress, catalog);
     await requiredStore().save(catalog);
     projectFile = destination; selectedProjectId = id;
+    projectFileVersion = { file: fileVersion(await fs.stat(destination)), catalog: catalogVersion(requiredStore()) };
+    if (powerPointTrigger && (powerPointTrigger.file !== destination || powerPointTrigger.projectId !== id)) disarmPowerPointTrigger();
     await remember();
     return snapshot();
   }));
@@ -228,6 +363,7 @@ if (locked) app.whenReady().then(async () => {
     });
     if (result.response !== 1) return false;
     signal.throwIfAborted();
+    disarmPowerPointTrigger();
     const previousFile = projectFile, previousId = selectedProjectId;
     try {
       if (remaining.projects.length) {
@@ -264,42 +400,94 @@ if (locked) app.whenReady().then(async () => {
     return requiredStore().importMedia(result.filePaths[0], signal, progress);
   }));
   ipcMain.handle('operation:cancel', () => cancellation?.abort());
-  ipcMain.handle('window:fullscreen', (_event, enabled) => { if (typeof enabled !== 'boolean') throw new Error('Invalid fullscreen request.'); window.setFullScreen(enabled); });
+  ipcMain.handle('window:fullscreen', (_event, enabled) => {
+    if (typeof enabled !== 'boolean') throw new Error('Invalid fullscreen request.');
+    window.setFullScreen(enabled);
+  });
   const requireSpeaker = (sender: Electron.WebContents) => {
     if (sender !== window.webContents) throw new Error('This operation is available only in the presenter window.');
   };
+  ipcMain.handle('powerpoint:trigger-state', event => {
+    requireSpeaker(event.sender); slideListenerReady = true; return triggerState;
+  });
+  ipcMain.handle('powerpoint:disarm-trigger', event => { requireSpeaker(event.sender); disarmPowerPointTrigger(); });
+  ipcMain.handle('powerpoint:arm-trigger', (event, id) => operation(async signal => {
+    requireSpeaker(event.sender);
+    if (process.platform !== 'win32') throw new Error('PowerPoint slide observation is supported on Windows.');
+    if (!projectFile || id !== selectedProjectId || !requiredStore().snapshot().catalog.projects.some(project => project.id === id))
+      throw new Error('Save this project before arming its slide listener.');
+    disarmPowerPointTrigger();
+    const stat = await fs.stat(projectFile);
+    if (!canReuseProject(projectFile, stat) && requiredStore().snapshot().catalog.projects.length === 1) {
+      const next = await loadProjectFile(projectFile, signal);
+      if (next.snapshot().catalog.projects[0]?.id !== id) {
+        await removeDraft(next); throw new Error('The saved project changed. Open it again before arming the listener.');
+      }
+      await activate(next, projectFile, fileVersion(stat));
+    }
+    const file = projectFile, gate = new PowerPointSlideTrigger();
+    const stop = watchPowerPointSlides(snapshot => {
+      if (powerPointTrigger?.stop !== stop) return;
+      powerPointTrigger.windows = snapshot.windows;
+      const slideshow = snapshot.available && snapshot.slides.length > 0;
+      if (triggerState.slideshow !== slideshow) publishTriggerState({ projectId: id, slideshow });
+      const catalog = requiredStore().snapshot().catalog;
+      const project = catalog.projects.find(project => project.id === id);
+      const videos = project?.videos.map(id => catalog.videos.find(video => video.id === id)!) ?? [];
+      try {
+        const videoId = gate.update(snapshot, videos);
+        if (!videoId || busy || presentation || !slideListenerReady) return;
+        window.webContents.send('powerpoint:slide-launch', { projectId: id, videoId });
+      } catch (error) { window.webContents.send('powerpoint:focus-error', String(error)); }
+    }, error => { if (powerPointTrigger?.stop === stop) disarmPowerPointTrigger(error.message); });
+    powerPointTrigger = { projectId: id, file, stop, windows: [] };
+    window.webContents.setBackgroundThrottling(false);
+    publishTriggerState({ projectId: id, slideshow: false });
+    return snapshot()!;
+  }));
+  ipcMain.handle('powerpoint:start', (event, projectId: string, videoId: string, fullscreen: boolean, pauseIndicatorEnabled: boolean) => operation(async signal => {
+    requireSpeaker(event.sender);
+    if (typeof fullscreen !== 'boolean' || typeof pauseIndicatorEnabled !== 'boolean') throw new Error('Invalid PowerPoint playback output.');
+    if (process.platform !== 'win32') throw new Error('PowerPoint slide playback is supported on Windows.');
+    if (!powerPointTrigger || powerPointTrigger.projectId !== projectId) throw new Error('Arm this project before starting a slide demo.');
+    const file = powerPointTrigger.file;
+    if (presentation) throw new Error('Stop the current presentation before launching another demo.');
+    const stat = await fs.stat(file);
+    if (!stat.isFile()) throw new Error('The armed demo is no longer a project file.');
+    const output = powerPointOutput();
+    signal.throwIfAborted();
+    const area = output.local ? undefined : output.speaker.workArea;
+    if (area && (area.width < 900 || area.height < 600)) throw new Error('The presenter monitor must provide at least 900 x 600 pixels of workspace.');
+    const reuse = canReuseProject(file, stat);
+    const next = reuse ? requiredStore() : await loadProjectFile(file, signal);
+    const catalog = next.snapshot().catalog;
+    const project = reuse ? catalog.projects.find(project => project.id === selectedProjectId) : catalog.projects[0];
+    if (project?.id !== projectId) { if (!reuse) await removeDraft(next); throw new Error('The saved project changed. Open it again and re-arm the listener.'); }
+    if (!project?.videos.length) { if (!reuse) await removeDraft(next); throw new Error('This demo project has no videos.'); }
+    if (!project.videos.includes(videoId)) { if (!reuse) await removeDraft(next); throw new Error('The slide demo is not in this project.'); }
+    const workspace = reuse ? snapshot()! : (await activate(next, file, fileVersion(stat)))!;
+    const videos = [workspace.catalog.videos.find(video => video.id === videoId)!];
+    if (output.local) {
+      signal.throwIfAborted();
+      const session = await startPresentation(output.audience.id, videos, output.returnWindow, true, fullscreen, pauseIndicatorEnabled);
+      return { workspace, session };
+    }
+    const old = window.isMinimized() ? window.getNormalBounds() : window.getBounds();
+    const width = Math.min(old.width, area!.width), height = Math.min(old.height, area!.height);
+    window.hide();
+    window.minimize();
+    window.setBounds({ x: area!.x + Math.floor((area!.width - width) / 2), y: area!.y + Math.floor((area!.height - height) / 2), width, height });
+    try {
+      signal.throwIfAborted();
+      const session = await startPresentation(output.audience.id, videos,
+        output.returnWindow, true, undefined, pauseIndicatorEnabled);
+      return { workspace, session };
+    } catch (error) { return { workspace, session: null, error: String(error) }; }
+  }));
   ipcMain.handle('presentation:displays', event => { requireSpeaker(event.sender); return presentationDisplays(); });
   ipcMain.handle('presentation:start', (event, displayId, value) => operation(async () => {
     requireSpeaker(event.sender);
-    if (presentation) throw new Error('Stop the current presentation before starting another.');
-    const display = screen.getAllDisplays().find(display => display.id === displayId);
-    if (!display || !presentationDisplays().some(display => display.id === displayId))
-      throw new Error('Choose a connected monitor other than the presenter monitor.');
-    const videos = videoSchema.array().min(1).max(10000).parse(value);
-    const source = requiredStore();
-    const media = new Map(await Promise.all([...new Set(videos.map(video => video.media))].map(async media => [media, await source.mediaPath(media)] as const)));
-    const audience = new BrowserWindow({
-      ...display.bounds, show: false, frame: false, autoHideMenuBar: true, title: 'Demo Simulator - Audience',
-      backgroundColor: '#000000',
-      webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false,
-        sandbox: true, backgroundThrottling: false }
-    });
-    audience.setMenu(null);
-    audience.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-    audience.webContents.on('will-navigate', event => event.preventDefault());
-    const session: PresentationSession = { id: randomUUID(), displayId, videos, focused: applicationFocused() };
-    presentation = { session, window: audience, source, media };
-    audience.on('focus', sendFocus); audience.on('blur', queueFocus);
-    audience.on('closed', () => { if (presentation?.window === audience) closePresentation(); });
-    audience.webContents.on('render-process-gone', () => {
-      if (presentation?.window === audience) closePresentation('Audience playback stopped unexpectedly. Start the presentation again.');
-    });
-    try {
-      await audience.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'), { query: { audience: '1' } });
-      if (presentation?.window !== audience) throw new Error('The audience display was closed while starting.');
-      audience.setFullScreen(true); audience.showInactive(); sendFocus();
-      return session;
-    } catch (error) { if (presentation?.window === audience) closePresentation(); throw error; }
+    return startPresentation(displayId, value);
   }));
   ipcMain.handle('presentation:current', event => {
     if (event.sender !== presentation?.window.webContents) return null;
@@ -314,6 +502,8 @@ if (locked) app.whenReady().then(async () => {
     const parsed = presentationStateSchema.safeParse(value);
     if (!parsed.success || parsed.data.id !== presentation.session.id || parsed.data.index >= presentation.session.videos.length) return;
     presentation.state = parsed.data;
+    if (presentation.autoStart && parsed.data.state === 'error') { closePresentation(parsed.data.error); return; }
+    autoStartPresentation();
     window.webContents.send('presentation:state', parsed.data);
   });
   ipcMain.handle('presentation:command', (event, id, value) => {
@@ -324,9 +514,10 @@ if (locked) app.whenReady().then(async () => {
     sendFocus();
     presentation.window.webContents.send('presentation:command', command);
   });
-  ipcMain.handle('presentation:stop', (event, id) => {
+  ipcMain.handle('presentation:stop', (event, id, returnToPowerPoint = true) => {
     requireSpeaker(event.sender);
-    if (presentation?.session.id === id) return requestPresentationStop();
+    if (typeof returnToPowerPoint !== 'boolean') throw new Error('Invalid presentation stop request.');
+    if (presentation && presentation.session.id === id) { presentation.returnFocus = returnToPowerPoint; return requestPresentationStop(); }
   });
   ipcMain.handle('presentation:finish', (event, id, value) => {
     if (event.sender !== presentation?.window.webContents || id !== presentation.session.id) return;
@@ -350,6 +541,8 @@ if (locked) app.whenReady().then(async () => {
       store = await Store.open(remembered.path);
       if (typeof remembered.filePath === 'string') projectFile = remembered.filePath;
       if (typeof remembered.projectId === 'string') selectedProjectId = remembered.projectId;
+      if (typeof remembered.fileVersion?.file === 'string' && typeof remembered.fileVersion?.catalog === 'string')
+        projectFileVersion = remembered.fileVersion;
     } catch { /* The welcome screen remains usable when the prior project is unavailable. */ }
   })();
   await createWindow();
