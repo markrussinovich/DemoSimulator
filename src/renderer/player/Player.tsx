@@ -7,8 +7,8 @@ type PanelKind = 'timeline' | 'notes';
 type Panel = { kind: PanelKind; hover: boolean };
 type PointerPosition = { x: number; y: number; buttons: number };
 
-export function Player({ projects, exit, audienceId, initialFocus = true, pauseIndicatorEnabled = true }: {
-  projects: Video[]; exit: (result: PlaybackResult) => void; audienceId?: string; initialFocus?: boolean; pauseIndicatorEnabled?: boolean;
+export function Player({ projects, exit, audienceId, initialFocus = true, pauseIndicatorEnabled = true, returnOnEnd = false, controlsEnabled = !audienceId }: {
+  projects: Video[]; exit: (result: PlaybackResult) => void; audienceId?: string; initialFocus?: boolean; pauseIndicatorEnabled?: boolean; returnOnEnd?: boolean; controlsEnabled?: boolean;
 }) {
   const focused = useRef(initialFocus);
   const stage = useRef<HTMLDivElement>(null);
@@ -44,7 +44,7 @@ export function Player({ projects, exit, audienceId, initialFocus = true, pauseI
       });
     }
   }, [clearHover]);
-  const resume = () => { showPanel(null); controller.current?.resume(); };
+  const resume = () => { if (!visiblePanel.current?.hover) showPanel(null); controller.current?.resume(); };
   const leaveStage = () => {
     pointer.current = null;
     clearHover();
@@ -96,28 +96,41 @@ export function Player({ projects, exit, audienceId, initialFocus = true, pauseI
     }, audienceId ? () => focused.current : undefined);
     controller.current = c;
     const finish = () => exit(c.result);
+    let returnKey: string | null = null;
     const key = (event: KeyboardEvent) => {
       if (event.repeat) return;
-      if (event.code === 'Escape') { event.preventDefault(); finish(); return; }
+      if (returnOnEnd && c.result.state === 'playlist-ended' && !['Shift', 'Control', 'Alt', 'Meta'].includes(event.key)) {
+        event.preventDefault(); returnKey = event.code; return;
+      }
+      if (event.code === 'Escape') {
+        event.preventDefault();
+        if (returnOnEnd) returnKey = event.code;
+        else finish();
+        return;
+      }
       if (event.code === 'Space' && event.ctrlKey) {
         event.preventDefault();
-        if (!audienceId) showPanel(visiblePanel.current?.kind === 'timeline' ? null : 'timeline');
+        if (controlsEnabled) showPanel(visiblePanel.current?.kind === 'timeline' ? null : 'timeline');
         return;
       }
       if (event.code === 'Space' && visiblePanel.current && !(event.target instanceof HTMLElement && event.target.closest('.error-panel'))) {
-        event.preventDefault(); showPanel(null); c.resume(); return;
+        event.preventDefault(); if (!visiblePanel.current.hover) showPanel(null); c.resume(); return;
       }
       if (event.target instanceof HTMLElement && event.target.closest('button')) return;
       if (event.code === 'Space' || event.code === 'Enter') {
         event.preventDefault(); clearHover();
-        if (visiblePanel.current) { showPanel(null); c.resume(); }
+        if (visiblePanel.current) { if (!visiblePanel.current.hover) showPanel(null); c.resume(); }
         else void c.input(event.code === 'Space' ? 'space' : 'enter');
       }
+    };
+    const keyUp = (event: KeyboardEvent) => {
+      if (returnKey !== event.code) return;
+      // Consume the whole dismiss keystroke before restoring PowerPoint.
+      event.preventDefault(); returnKey = null; finish();
     };
     const blur = () => {
       focused.current = false;
       clearHover();
-      if (visiblePanel.current?.hover) showPanel(null);
       c.blur();
     };
     const focus = () => {
@@ -126,6 +139,7 @@ export function Player({ projects, exit, audienceId, initialFocus = true, pauseI
       if (pointer.current) updatePointer(pointer.current);
     };
     window.addEventListener('keydown', key);
+    window.addEventListener('keyup', keyUp);
     if (!audienceId) { window.addEventListener('blur', blur); window.addEventListener('focus', focus); }
     const unsubscribe = window.demo.onFullscreen(enabled => { if (!enabled) finish(); });
     const unsubscribeFocus = window.demo.onFocus(focused => { if (focused) focus(); else blur(); });
@@ -141,9 +155,10 @@ export function Player({ projects, exit, audienceId, initialFocus = true, pauseI
     return () => {
       clearHover(); c.dispose(); controller.current = null; unsubscribe(); unsubscribeFocus(); unsubscribeCommand();
       element.removeEventListener('timeupdate', publish);
-      window.removeEventListener('keydown', key); window.removeEventListener('blur', blur); window.removeEventListener('focus', focus);
+      window.removeEventListener('keydown', key); window.removeEventListener('keyup', keyUp);
+      window.removeEventListener('blur', blur); window.removeEventListener('focus', focus);
     };
-  }, [projects, exit, restart, showPanel, clearHover, updatePointer, audienceId]);
+  }, [projects, exit, restart, showPanel, clearHover, updatePointer, audienceId, returnOnEnd, controlsEnabled]);
   const current = controller.current;
   const project = projects[current?.index ?? 0];
   const position = current?.video.currentTime ?? 0;
@@ -158,15 +173,19 @@ export function Player({ projects, exit, audienceId, initialFocus = true, pauseI
   const videoEnded = ['item-ended', 'playlist-ended'].includes(current?.state ?? '');
   return <div ref={stage} className="stage" role="group" aria-label={`Video playback: ${current?.state?.replaceAll('-', ' ') ?? 'loading'}`}
     data-testid="stage" data-state={current?.state ?? 'loading'} data-index={current?.index ?? 0} data-overshoot={current?.lastOvershoot ?? 0}
-    data-controls-open={controlsOpen} data-notes-open={notesOpen} onPointerEnter={audienceId ? undefined : movePointer}
-    onPointerMove={audienceId ? undefined : movePointer} onPointerUp={audienceId ? undefined : movePointer}
-    onPointerDown={audienceId ? undefined : event => { clearHover(); movePointer(event); }} onPointerLeave={audienceId ? undefined : leaveStage}>
+    data-controls-open={controlsOpen} data-notes-open={notesOpen} onClickCapture={event => {
+      if (returnOnEnd && controller.current?.result.state === 'playlist-ended') {
+        event.preventDefault(); event.stopPropagation(); exit(controller.current.result);
+      }
+    }} onPointerEnter={controlsEnabled ? movePointer : undefined}
+    onPointerMove={controlsEnabled ? movePointer : undefined} onPointerUp={controlsEnabled ? movePointer : undefined}
+    onPointerDown={controlsEnabled ? event => { clearHover(); movePointer(event); } : undefined} onPointerLeave={controlsEnabled ? leaveStage : undefined}>
     <video ref={video} crossOrigin="anonymous" onClick={event => {
       if (event.button === 0) { showPanel(null); void controller.current?.input('click'); }
     }} muted disablePictureInPicture />
     {cover && <img className="cover" src={cover} alt="" />}
-    {!audienceId && pauseIndicatorEnabled && (cuePaused || videoEnded) && <span className={`playback-indicator${videoEnded ? ' ended' : ''}`} aria-hidden="true" />}
-    {!audienceId && <section ref={controlsPanel} className={`playback-controls${controlsOpen ? ' open' : ''}`} aria-label="Playback controls" aria-hidden={!controlsOpen} inert={!controlsOpen}>
+    {controlsEnabled && pauseIndicatorEnabled && (cuePaused || videoEnded) && <span className={`playback-indicator${videoEnded ? ' ended' : ''}`} aria-hidden="true" />}
+    {controlsEnabled && <section ref={controlsPanel} className={`playback-controls${controlsOpen ? ' open' : ''}`} aria-label="Playback controls" aria-hidden={!controlsOpen} inert={!controlsOpen}>
       <div className="playback-seekbar">
         <div className="timeline-rail" /><div className="timeline-fill" style={{ width: `${progress}%` }} />
         <input ref={positionSlider} aria-label="Playback position" type="range" min={0} max={project.duration} step=".001" value={position}
@@ -190,7 +209,7 @@ export function Player({ projects, exit, audienceId, initialFocus = true, pauseI
         <small>Ctrl+Space: toggle / Space: play</small>
       </div>
     </section>}
-    {!audienceId && <aside ref={notesPanel} className={`playback-notes${notesOpen ? ' open' : ''}`} style={{ width: notesWidth }}
+    {controlsEnabled && <aside ref={notesPanel} className={`playback-notes${notesOpen ? ' open' : ''}`} style={{ width: notesWidth }}
       aria-label="Presenter notes" aria-hidden={!notesOpen} inert={!notesOpen}>
       <div className="panel-heading"><h2>Presenter notes</h2><button aria-label="Close presenter notes" onClick={() => showPanel(null)}>Close</button></div>
       <p className="notes-context">{notesCue ? `${project.cues.indexOf(notesCue) + 1}. ${notesCue.name}` : 'Video default'}</p>
@@ -201,7 +220,7 @@ export function Player({ projects, exit, audienceId, initialFocus = true, pauseI
         <small>Space: resume</small>
       </div>
     </aside>}
-    {!audienceId && controller.current?.state === 'error' && <div className="error-panel" role="alert">
+    {controlsEnabled && controller.current?.state === 'error' && <div className="error-panel" role="alert">
       <h2>Playback stopped</h2><p>{controller.current.error}</p>
       <button onClick={() => setRestart(value => value + 1)}>Restart</button> <button onClick={() => exit(current!.result)}>Return to editor</button>
     </div>}

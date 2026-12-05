@@ -6,6 +6,14 @@ function subscribe<T>(channel: string, listener: (value: T) => void) {
   return () => ipcRenderer.removeListener(channel, handler);
 }
 const api: DemoAPI = {
+  powerPointAvailable: process.platform === 'win32',
+  onPowerPointFocusError: listener => subscribe('powerpoint:focus-error', listener),
+  startPowerPointDemo: (projectId, videoId, fullscreen, pauseIndicatorEnabled) => ipcRenderer.invoke('powerpoint:start', projectId, videoId, fullscreen, pauseIndicatorEnabled),
+  armPowerPointTrigger: projectId => ipcRenderer.invoke('powerpoint:arm-trigger', projectId),
+  disarmPowerPointTrigger: () => ipcRenderer.invoke('powerpoint:disarm-trigger'),
+  powerPointTriggerState: () => ipcRenderer.invoke('powerpoint:trigger-state'),
+  onPowerPointTriggerState: listener => subscribe('powerpoint:trigger-state', listener),
+  onPowerPointSlideLaunch: listener => subscribe('powerpoint:slide-launch', listener),
   newProject: () => ipcRenderer.invoke('project:new'),
   openProject: () => ipcRenderer.invoke('project:open'),
   openLegacyWorkspace: () => ipcRenderer.invoke('project:legacy'),
@@ -39,7 +47,7 @@ const api: DemoAPI = {
   publishPresentationState: state => ipcRenderer.send('presentation:state', state),
   onPresentationState: listener => subscribe('presentation:state', listener),
   onPresentationCommand: listener => subscribe('presentation:command', listener),
-  stopPresentation: id => ipcRenderer.invoke('presentation:stop', id),
+  stopPresentation: (id, returnToPowerPoint = true) => ipcRenderer.invoke('presentation:stop', id, returnToPowerPoint),
   finishPresentation: (id, result) => ipcRenderer.invoke('presentation:finish', id, result),
   onPresentationStopped: listener => subscribe('presentation:stopped', listener)
 };
