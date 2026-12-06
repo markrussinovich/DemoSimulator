@@ -5,7 +5,7 @@ import { Readable } from 'node:stream';
 import { randomUUID, createHash } from 'node:crypto';
 import { Store } from './store';
 import { focusPowerPoint, powerPointWindows,
-  PowerPointSlideTrigger, watchPowerPointSlides, type PowerPointWindow } from './powerpoint';
+  PowerPointSlideTrigger, watchPowerPointSlides, type PowerPointWindow, type PowerPointSlideTarget, type PowerPointSlideSnapshot } from './powerpoint';
 import { catalogSchema, playbackResultSchema, presentationCommandSchema, presentationStateSchema, videoSchema,
   type Catalog, type PlaybackResult, type PresentationSession, type PresentationState, type Workspace, type PowerPointTriggerState } from '../shared/model';
 
@@ -31,18 +31,21 @@ let cancellation: AbortController | undefined;
 let presentation: {
   session: PresentationSession; window: BrowserWindow; source: Store; media: Map<string, string>;
   state?: PresentationState; stop?: Promise<void>; finishStop?: () => void; timeout?: ReturnType<typeof setTimeout>;
-  autoStart?: boolean; readyToShow?: boolean; powerPointReturn?: PowerPointWindow; returnFocus?: boolean;
+  autoStart?: boolean; readyToShow?: boolean; powerPointReturn?: PowerPointWindow; returnFocus?: boolean; powerPointSlide?: PowerPointSlideTarget;
 } | undefined;
 let focusTimer: ReturnType<typeof setTimeout> | undefined;
 let powerPointFocus: AbortController | undefined;
-let powerPointTrigger: { projectId: string; file: string; stop: () => void; windows: PowerPointWindow[] } | undefined;
+let powerPointTrigger: {
+  projectId: string; file: string; observer: ReturnType<typeof watchPowerPointSlides>;
+  windows: PowerPointWindow[]; slides: PowerPointSlideSnapshot['slides']; launch?: PowerPointSlideTarget & { videoId: string }
+} | undefined;
 let triggerState: PowerPointTriggerState = { projectId: null, slideshow: false };
 function publishTriggerState(state: PowerPointTriggerState) {
   triggerState = state;
   if (window && !window.isDestroyed()) window.webContents.send('powerpoint:trigger-state', state);
 }
 function disarmPowerPointTrigger(error?: string) {
-  powerPointTrigger?.stop(); powerPointTrigger = undefined;
+  powerPointTrigger?.observer.stop(); powerPointTrigger = undefined;
   if (window && !window.isDestroyed()) window.webContents.setBackgroundThrottling(true);
   publishTriggerState({ projectId: null, slideshow: false, error });
 }
@@ -89,12 +92,16 @@ function closePresentation(reason?: string, result?: PlaybackResult) {
   const current = presentation;
   if (!current) return;
   const returnFocus = current.returnFocus && current.powerPointReturn && applicationFocused();
+  const advance = current.returnFocus && result?.state === 'playlist-ended' && applicationFocused()
+    && current.powerPointSlide && powerPointTrigger?.slides.some(slide =>
+      slide.key === current.powerPointSlide!.key && slide.slideId === current.powerPointSlide!.slideId);
   presentation = undefined;
   clearTimeout(current.timeout);
   if (!current.window.isDestroyed()) { current.window.hide(); current.window.destroy(); }
   if (!window.isDestroyed()) window.webContents.send('presentation:stopped', {
     id: current.session.id, result: result ?? (current.state && { index: current.state.index, state: current.state.state }), reason
   });
+  if (advance) powerPointTrigger?.observer.advance(current.powerPointSlide!);
   if (returnFocus) {
     restorePowerPointFocus(current.powerPointReturn!);
   }
@@ -171,7 +178,7 @@ async function openProjectFile(file: string, signal: AbortSignal) {
   return (await activate(await loadProjectFile(file, signal), file, fileVersion(stat)))!;
 }
 
-async function startPresentation(displayId: number, value: unknown, powerPointReturn?: PowerPointWindow, autoStart = false, localFullscreen?: boolean, pauseIndicatorEnabled = true) {
+async function startPresentation(displayId: number, value: unknown, powerPointReturn?: PowerPointWindow, autoStart = false, localFullscreen?: boolean, pauseIndicatorEnabled = true, powerPointSlide?: PowerPointSlideTarget) {
   if (presentation) throw new Error('Stop the current presentation before starting another.');
   powerPointFocus?.abort();
   const display = screen.getAllDisplays().find(display => display.id === displayId);
@@ -198,7 +205,7 @@ async function startPresentation(displayId: number, value: unknown, powerPointRe
   audience.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   audience.webContents.on('will-navigate', event => event.preventDefault());
   const session: PresentationSession = { id: randomUUID(), displayId, videos, focused: applicationFocused(), local, returnOnEnd: autoStart, pauseIndicatorEnabled };
-  presentation = { session, window: audience, source, media, autoStart, powerPointReturn, returnFocus: true };
+  presentation = { session, window: audience, source, media, autoStart, powerPointReturn, returnFocus: true, powerPointSlide };
   audience.once('ready-to-show', () => {
     if (presentation?.window !== audience) return;
     presentation.readyToShow = true; autoStartPresentation();
@@ -426,21 +433,27 @@ if (locked) app.whenReady().then(async () => {
       await activate(next, projectFile, fileVersion(stat));
     }
     const file = projectFile, gate = new PowerPointSlideTrigger();
-    const stop = watchPowerPointSlides(snapshot => {
-      if (powerPointTrigger?.stop !== stop) return;
+    const observer = watchPowerPointSlides(snapshot => {
+      if (powerPointTrigger?.observer !== observer) return;
       powerPointTrigger.windows = snapshot.windows;
+      powerPointTrigger.slides = snapshot.slides;
       const slideshow = snapshot.available && snapshot.slides.length > 0;
       if (triggerState.slideshow !== slideshow) publishTriggerState({ projectId: id, slideshow });
       const catalog = requiredStore().snapshot().catalog;
       const project = catalog.projects.find(project => project.id === id);
       const videos = project?.videos.map(id => catalog.videos.find(video => video.id === id)!) ?? [];
       try {
-        const videoId = gate.update(snapshot, videos);
-        if (!videoId || busy || presentation || !slideListenerReady) return;
-        window.webContents.send('powerpoint:slide-launch', { projectId: id, videoId });
+        const launch = gate.update(snapshot, videos);
+        if (!launch || busy || presentation || !slideListenerReady) return;
+        powerPointTrigger.launch = launch;
+        window.webContents.send('powerpoint:slide-launch', { projectId: id, videoId: launch.videoId });
       } catch (error) { window.webContents.send('powerpoint:focus-error', String(error)); }
-    }, error => { if (powerPointTrigger?.stop === stop) disarmPowerPointTrigger(error.message); });
-    powerPointTrigger = { projectId: id, file, stop, windows: [] };
+    }, error => { if (powerPointTrigger?.observer === observer) disarmPowerPointTrigger(error.message); },
+    result => {
+      if (powerPointTrigger?.observer === observer && result.advance === 'failed')
+        window.webContents.send('powerpoint:focus-error', 'Could not advance the PowerPoint slide. Advance it manually.');
+    });
+    powerPointTrigger = { projectId: id, file, observer, windows: [], slides: [] };
     window.webContents.setBackgroundThrottling(false);
     publishTriggerState({ projectId: id, slideshow: false });
     return snapshot()!;
@@ -467,9 +480,11 @@ if (locked) app.whenReady().then(async () => {
     if (!project.videos.includes(videoId)) { if (!reuse) await removeDraft(next); throw new Error('The slide demo is not in this project.'); }
     const workspace = reuse ? snapshot()! : (await activate(next, file, fileVersion(stat)))!;
     const videos = [workspace.catalog.videos.find(video => video.id === videoId)!];
+    const slide = powerPointTrigger?.launch?.videoId === videoId ? powerPointTrigger.launch : undefined;
+    if (powerPointTrigger) powerPointTrigger.launch = undefined;
     if (output.local) {
       signal.throwIfAborted();
-      const session = await startPresentation(output.audience.id, videos, output.returnWindow, true, fullscreen, pauseIndicatorEnabled);
+      const session = await startPresentation(output.audience.id, videos, output.returnWindow, true, fullscreen, pauseIndicatorEnabled, slide);
       return { workspace, session };
     }
     const old = window.isMinimized() ? window.getNormalBounds() : window.getBounds();
@@ -480,7 +495,7 @@ if (locked) app.whenReady().then(async () => {
     try {
       signal.throwIfAborted();
       const session = await startPresentation(output.audience.id, videos,
-        output.returnWindow, true, undefined, pauseIndicatorEnabled);
+        output.returnWindow, true, undefined, pauseIndicatorEnabled, slide);
       return { workspace, session };
     } catch (error) { return { workspace, session: null, error: String(error) }; }
   }));

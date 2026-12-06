@@ -107,11 +107,16 @@ export async function focusPowerPoint(window: PowerPointWindow, signal?: AbortSi
   return JSON.parse(await runBridge(`[DemoPowerPoint]::Focus(${target.handle}, ${target.pid}, ${process.pid}) | ConvertTo-Json -Compress`, signal)) === true;
 }
 
+const slideTargetSchema = z.object({
+  key: z.string().regex(/^[a-f0-9]{64}$/), slideId: z.number().int().positive()
+});
+export type PowerPointSlideTarget = z.infer<typeof slideTargetSchema>;
+const advanceResultSchema = slideTargetSchema.extend({ advance: z.enum(['advanced', 'skipped', 'failed']) });
+type AdvanceResult = z.infer<typeof advanceResultSchema>;
 const slideSnapshotSchema = z.object({
   available: z.boolean(),
   windows: windowSchema.array().max(100),
-  slides: z.array(z.object({
-    key: z.string().min(1).max(64), slideId: z.number().int().positive(),
+  slides: z.array(slideTargetSchema.extend({
     texts: z.array(z.string().max(256)).max(32)
   })).max(16)
 });
@@ -136,7 +141,10 @@ export class PowerPointSlideTrigger {
     // Arming on an existing trigger slide must not immediately start playback.
     if (!previous) return null;
     const matches = snapshot.slides.filter(slide => previous.get(slide.key) !== slide.slideId)
-      .map(slide => slideDemo(slide.texts, videos)).filter((id): id is string => !!id);
+      .flatMap(slide => {
+        const videoId = slideDemo(slide.texts, videos);
+        return videoId ? [{ videoId, key: slide.key, slideId: slide.slideId }] : [];
+      });
     if (matches.length > 1) throw new Error('Multiple PowerPoint slideshows requested a demo. Use one slideshow at a time.');
     return matches[0] ?? null;
   }
@@ -146,6 +154,30 @@ const slideObserver = `
 function Release-Com($value) {
   if ($null -ne $value -and [Runtime.InteropServices.Marshal]::IsComObject($value)) {
     [void][Runtime.InteropServices.Marshal]::ReleaseComObject($value)
+  }
+}
+function Advance-Slide($command) {
+  $powerPoint = $null; $shows = $null; $matchingViews = @()
+  try {
+    try { $powerPoint = [Runtime.InteropServices.Marshal]::GetActiveObject('PowerPoint.Application') }
+    catch { return $false }
+    $shows = $powerPoint.SlideShowWindows
+    for ($index = 1; $index -le [Math]::Min($shows.Count, 16); $index++) {
+      $show = $null; $view = $null; $slide = $null; $presentation = $null
+      try {
+        $show = $shows.Item($index); $view = $show.View; $slide = $view.Slide; $presentation = $show.Presentation
+        $key = [BitConverter]::ToString($hash.ComputeHash([Text.Encoding]::UTF8.GetBytes([string]$presentation.FullName))).Replace('-', '').ToLowerInvariant()
+        if ($key -eq $command.key -and $slide.SlideID -eq $command.slideId) {
+          $matchingViews += $view; $view = $null
+        }
+      } finally { Release-Com $presentation; Release-Com $slide; Release-Com $view; Release-Com $show }
+    }
+    if ($matchingViews.Count -ne 1) { return $false }
+    [void]$matchingViews[0].Next()
+    return $true
+  } finally {
+    foreach ($view in $matchingViews) { Release-Com $view }
+    Release-Com $shows; Release-Com $powerPoint
   }
 }
 function Read-Shape($shape, $lines, $depth) {
@@ -189,7 +221,21 @@ function Read-Shapes($shapes, $lines, $depth) {
   }
 }
 $hash = [Security.Cryptography.SHA256]::Create()
+$inputReader = [IO.StreamReader]::new([Console]::OpenStandardInput())
+$inputLine = $inputReader.ReadLineAsync()
 while ($true) {
+  if ($inputLine.IsCompleted) {
+    $line = $inputLine.Result
+    if ($null -eq $line) { break }
+    $command = $null
+    try { if ($line.Length -le 4096) { $command = $line | ConvertFrom-Json } } catch {}
+    if ($null -ne $command -and $command.type -eq 'advance' -and $command.key -match '^[a-f0-9]{64}$' -and $command.slideId -gt 0) {
+      $status = 'skipped'
+      try { if (Advance-Slide $command) { $status = 'advanced' } } catch { $status = 'failed' }
+      ConvertTo-Json -InputObject @{ advance=$status; key=$command.key; slideId=$command.slideId } -Compress
+    }
+    $inputLine = $inputReader.ReadLineAsync()
+  }
   $powerPoint = $null; $shows = $null
   try {
     $windows = @([DemoPowerPoint]::Snapshot() | ForEach-Object {
@@ -218,11 +264,12 @@ while ($true) {
 }
 `;
 
-export function watchPowerPointSlides(onSnapshot: (snapshot: PowerPointSlideSnapshot) => void, onError: (error: Error) => void) {
+export function watchPowerPointSlides(onSnapshot: (snapshot: PowerPointSlideSnapshot) => void, onError: (error: Error) => void,
+  onAdvance?: (result: AdvanceResult) => void) {
   const executable = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   const script = `$ErrorActionPreference = 'Stop'\n[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)\n${bridge}\n${slideObserver}`;
   const child = spawn(executable, ['-NoProfile', '-NonInteractive', '-STA', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],
-    { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+    { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
   let buffer = '', stopped = false;
   const fail = () => {
     if (stopped) return;
@@ -238,13 +285,21 @@ export function watchPowerPointSlides(onSnapshot: (snapshot: PowerPointSlideSnap
     while ((end = buffer.indexOf('\n')) !== -1) {
       const line = buffer.slice(0, end).trim(); buffer = buffer.slice(end + 1);
       if (!line) continue;
-      let snapshot: PowerPointSlideSnapshot;
-      try { snapshot = slideSnapshotSchema.parse(JSON.parse(line)); }
+      let message: PowerPointSlideSnapshot | AdvanceResult;
+      try { message = z.union([slideSnapshotSchema, advanceResultSchema]).parse(JSON.parse(line)); }
       catch { fail(); return; }
-      onSnapshot(snapshot);
+      if ('advance' in message) onAdvance?.(message);
+      else onSnapshot(message);
     }
   });
   child.on('error', fail);
   child.on('exit', fail);
-  return () => { stopped = true; child.kill(); };
+  child.stdin.on('error', fail);
+  return {
+    stop: () => { stopped = true; child.kill(); },
+    advance: (slide: PowerPointSlideTarget) => {
+      if (stopped || !child.stdin.writable) return;
+      child.stdin.write(JSON.stringify({ type: 'advance', ...slideTargetSchema.parse(slide) }) + '\n');
+    }
+  };
 }

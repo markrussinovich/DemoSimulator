@@ -163,9 +163,12 @@ async function mockSlideObserver() {
     const { PassThrough } = process.getBuiltinModule('node:stream')!;
     const spawn = childProcess.spawn;
     childProcess.slideObserverStopped = false;
+    childProcess.slideAdvances = [];
     childProcess.spawn = (file: string, ...args: unknown[]) => {
       if (!file.toLowerCase().endsWith('\\powershell.exe')) return spawn(file, ...args);
       const child = new EventEmitter();
+      child.stdin = new PassThrough();
+      child.stdin.on('data', (chunk: Buffer) => childProcess.slideAdvances.push(JSON.parse(chunk.toString())));
       child.stdout = new PassThrough();
       child.kill = () => {
         childProcess.slideObserverStopped = true; child.stdout.destroy(); child.emit('exit', 0); return true;
@@ -180,7 +183,7 @@ async function sendSlide(slideId: number, texts: string[]) {
   await app.evaluate((_electron, snapshot) => {
     const childProcess = process.getBuiltinModule('node:child_process')!;
     childProcess.slideObserver.stdout.write(JSON.stringify({ ...snapshot, windows: childProcess.powerPointWindows ?? [] }) + '\n');
-  }, { available: true, slides: [{ key: '111', slideId, texts }] });
+  }, { available: true, slides: [{ key: 'a'.repeat(64), slideId, texts }] });
 }
 test('PowerPoint slide listener respects cancelled saves, disarms on project change, and has no monitor advisory', async () => {
   test.skip(process.platform !== 'win32');
@@ -489,7 +492,7 @@ test('PowerPoint slide launch reloads a saved file changed outside the app inste
   await audience.keyboard.press('Escape');
   await expect.poll(() => audience.isClosed()).toBe(true);
 });
-for (const input of ['click', 'a', 'ArrowRight']) test(`PowerPoint finished video returns to slideshow on ${input}`, async () => {
+for (const input of ['click', 'a', 'Space', 'ArrowRight']) test(`PowerPoint finished video advances the slideshow on ${input}`, async () => {
   test.skip(process.platform !== 'win32');
   await importPlaybackVideo();
   await saveTo(path.join(root, 'Return.demosim'));
@@ -510,12 +513,37 @@ for (const input of ['click', 'a', 'ArrowRight']) test(`PowerPoint finished vide
     expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)).toBe(2);
     expect(await app.evaluate(() => process.getBuiltinModule('node:child_process')!.powerPointCommands.some((command: string) =>
       command.includes('::Focus(')))).toBe(false);
+    expect(await app.evaluate(() => process.getBuiltinModule('node:child_process')!.slideAdvances)).toEqual([]);
     await audience.keyboard.up(input);
   }
   await expect.poll(() => audience.isClosed()).toBe(true);
   expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isMinimized())).toBe(true);
   await expect.poll(() => app.evaluate(() => process.getBuiltinModule('node:child_process')!.powerPointCommands.some((command: string) =>
     command.includes('::Focus(111, 424242,')))).toBe(true);
+  expect(await app.evaluate(() => process.getBuiltinModule('node:child_process')!.slideAdvances))
+    .toEqual([{ type: 'advance', key: 'a'.repeat(64), slideId: 2 }]);
+});
+for (const exit of ['changed-slide', 'replacement', 'disarmed'] as const) test(`PowerPoint completed demo does not advance after ${exit}`, async () => {
+  test.skip(process.platform !== 'win32');
+  await importPlaybackVideo();
+  await saveTo(path.join(root, 'No advance.demosim'));
+  await mockPowerPoint();
+  await mockSlideObserver();
+  await page.getByRole('button', { name: 'Arm slide listener', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Disarm slide listener', exact: true })).toBeEnabled();
+  await sendSlide(1, []);
+  const opened = app.waitForEvent('window');
+  await sendSlide(2, ['Demo: playback']);
+  const audience = await opened;
+  await expect(audience.getByTestId('stage')).toHaveAttribute('data-state', 'playlist-ended');
+  if (exit === 'changed-slide') await sendSlide(3, []);
+  if (exit === 'disarmed') await page.evaluate(() => window.demo.disarmPowerPointTrigger());
+  if (exit === 'replacement') {
+    const id = await audience.evaluate(async () => (await window.demo.currentPresentation())!.id);
+    await page.evaluate(id => window.demo.stopPresentation(id, false), id);
+  } else await audience.keyboard.press('Space');
+  await expect.poll(() => audience.isClosed()).toBe(true);
+  expect(await app.evaluate(() => process.getBuiltinModule('node:child_process')!.slideAdvances)).toEqual([]);
 });
 test('PowerPoint Presenter View automatically routes both monitors, autoplays, and restores presenter focus', async () => {
   test.skip(process.platform !== 'win32');
@@ -554,6 +582,7 @@ test('PowerPoint Presenter View automatically routes both monitors, autoplays, a
   await expect.poll(() => app.evaluate(() => process.getBuiltinModule('node:child_process')!.powerPointCommands.some((command: string) =>
     command.includes('::Focus(222, 424242,')))).toBe(true);
   expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isAlwaysOnTop())).toBe(false);
+  expect(await app.evaluate(() => process.getBuiltinModule('node:child_process')!.slideAdvances)).toEqual([]);
 });
 for (const layout of ['no-presenter', 'same-monitor', 'unavailable'] as const) test(`PowerPoint ${layout} layout automatically uses single-screen playback despite a selected extended output`, async () => {
   test.skip(process.platform !== 'win32');
