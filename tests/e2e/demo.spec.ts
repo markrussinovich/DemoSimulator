@@ -4,6 +4,7 @@ import path from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import { Store } from '../../src/main/store';
 import type { Video } from '../../src/shared/model';
+import { commandKey, packagedExecutable } from './platform';
 
 let app: ElectronApplication, page: Page, root: string, projectFile: string;
 const referenceFrames: string[] = [];
@@ -41,7 +42,7 @@ test.beforeAll(async () => {
   projectFile = path.join(root, 'Sample presentation.demosim');
   const packaged = process.env.DEMOSIM_PACKAGED === '1', start = Date.now();
   app = await electron.launch({
-    executablePath: packaged ? process.env.DEMOSIM_EXECUTABLE ?? path.join(process.cwd(), 'release', 'win-unpacked', 'Demo Simulator.exe') : undefined,
+    executablePath: packaged ? packagedExecutable() : undefined,
     args: [...(packaged ? [] : ['.']), `--user-data-dir=${path.join(root, 'profile')}`], cwd: process.cwd()
   });
   page = await app.firstWindow();
@@ -323,12 +324,12 @@ test('Save cancellation preserves the document, Save As creates a copy and Ctrl+
   await expect(page.locator('.save-status')).toContainText('Unsaved changes');
   expect(createHash('sha256').update(await fs.readFile(projectFile)).digest('hex')).toBe(previous);
   const copy = path.join(root, 'Revised presentation.demosim'); await dialogPath(copy, true);
-  await page.keyboard.press('Control+Shift+S'); await saved();
+  await page.keyboard.press(`${commandKey}+Shift+S`); await saved();
   expect((await fs.stat(copy)).size).toBeGreaterThan(1000000);
   expect(createHash('sha256').update(await fs.readFile(projectFile)).digest('hex')).toBe(previous);
   await page.getByRole('button', { name: 'New project', exact: true }).click();
   await expect(page.locator('.video-list li')).toHaveCount(0);
-  await dialogPath(copy); await page.keyboard.press('Control+O');
+  await dialogPath(copy); await page.keyboard.press(`${commandKey}+O`);
   await expect(page.getByLabel('Project name', { exact: true })).toHaveValue('Revised presentation');
   await expect(page.locator('.video-list li')).toHaveCount(2);
   await page.reload(); await expect(page.getByLabel('Project name', { exact: true })).toHaveValue('Revised presentation');
@@ -493,7 +494,7 @@ test('the last multi-video project restores quickly on relaunch, including its p
   await app.close();
   const packaged = process.env.DEMOSIM_PACKAGED === '1', start = Date.now();
   app = await electron.launch({
-    executablePath: packaged ? process.env.DEMOSIM_EXECUTABLE ?? path.join(process.cwd(), 'release', 'win-unpacked', 'Demo Simulator.exe') : undefined,
+    executablePath: packaged ? packagedExecutable() : undefined,
     args: [...(packaged ? [] : ['.']), `--user-data-dir=${path.join(root, 'profile')}`], cwd: process.cwd()
   });
   page = await app.firstWindow();

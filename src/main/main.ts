@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, protocol, screen, session, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, protocol, screen, session, shell } from 'electron';
 import path from 'node:path';
 import { promises as fs, createReadStream, type Stats } from 'node:fs';
 import { Readable } from 'node:stream';
@@ -16,6 +16,7 @@ const profileArgument = process.argv.find(argument => argument.startsWith('--use
 if (profileArgument) app.setPath('userData', path.resolve(profileArgument.slice('--user-data-dir='.length)));
 const locked = app.requestSingleInstanceLock();
 if (!locked) app.quit();
+const isMac = process.platform === 'darwin';
 let window: BrowserWindow;
 let slideListenerReady = false;
 if (locked) app.on('second-instance', () => {
@@ -123,7 +124,7 @@ async function operation<T>(fn: (signal: AbortSignal) => Promise<T>): Promise<T>
   if (busy) throw new Error('Another file operation is in progress.');
   busy = true; cancellation = new AbortController();
   try { return await fn(cancellation.signal); }
-  finally { busy = false; cancellation = undefined; window?.webContents.send('operation:progress', ''); }
+  finally { busy = false; cancellation = undefined; if (window && !window.isDestroyed()) window.webContents.send('operation:progress', ''); }
 }
 const progress = (message: string) => window.webContents.send('operation:progress', message);
 const requiredStore = () => { if (!store) throw new Error('Create or open a project first.'); return store; };
@@ -148,8 +149,8 @@ async function draft() {
 }
 async function removeDraft(previous: Store) {
   if (presentation?.source.path === previous.path) return;
-  const root = path.join(app.getPath('userData'), 'projects');
-  if (path.dirname(previous.path).toLowerCase() !== root.toLowerCase() ||
+  const root = await fs.realpath(path.join(app.getPath('userData'), 'projects'));
+  if (path.dirname(previous.path) !== root ||
     !/^[a-f0-9-]{36}$/.test(path.basename(previous.path))) return;
   await fs.rm(previous.path, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }).catch(() => {});
 }
@@ -223,7 +224,11 @@ async function startPresentation(displayId: number, value: unknown, powerPointRe
   try {
     await audience.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'), { query: { audience: '1' } });
     if (presentation?.window !== audience) throw new Error('The audience display was closed while starting.');
-    if (!autoStart) { audience.setFullScreen(localFullscreen ?? true); audience.showInactive(); }
+    if (!autoStart) {
+      if (isMac) audience.setSimpleFullScreen(localFullscreen ?? true);
+      else audience.setFullScreen(localFullscreen ?? true);
+      audience.showInactive();
+    }
     sendFocus(); autoStartPresentation();
     return session;
   } catch (error) {
@@ -249,7 +254,7 @@ async function createWindow() {
     width: 1280, height: 800, minWidth: 900, minHeight: 600, title: 'Demo Simulator',
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true }
   });
-  window.setMenu(null);
+  if (!isMac) window.setMenu(null);
   window.webContents.on('did-start-loading', () => { slideListenerReady = false; });
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   window.webContents.on('will-navigate', event => event.preventDefault());
@@ -279,6 +284,9 @@ async function createWindow() {
   await window.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
 }
 if (locked) app.whenReady().then(async () => {
+  if (isMac) Menu.setApplicationMenu(Menu.buildFromTemplate([
+    { role: 'appMenu' }, { role: 'editMenu' }, { role: 'windowMenu' }
+  ]));
   session.defaultSession.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false));
   protocol.handle('demo-media', async request => {
     try {
@@ -366,7 +374,7 @@ if (locked) app.whenReady().then(async () => {
     const result = await dialog.showMessageBox(window, {
       type: 'warning', buttons: ['Cancel', 'Delete project'], defaultId: 0, cancelId: 0, noLink: true,
       message: `Delete "${name}"?`,
-      detail: `${file ? `The project file will be moved to the Recycle Bin:\n${file}` : 'This unsaved project will be discarded.'}\n\nUnsaved changes will be discarded. Original video recordings and other projects will not be deleted.`
+      detail: `${file ? `The project file will be moved to the ${isMac ? 'Trash' : 'Recycle Bin'}:\n${file}` : 'This unsaved project will be discarded.'}\n\nUnsaved changes will be discarded. Original video recordings and other projects will not be deleted.`
     });
     if (result.response !== 1) return false;
     signal.throwIfAborted();
@@ -407,9 +415,20 @@ if (locked) app.whenReady().then(async () => {
     return requiredStore().importMedia(result.filePaths[0], signal, progress);
   }));
   ipcMain.handle('operation:cancel', () => cancellation?.abort());
-  ipcMain.handle('window:fullscreen', (_event, enabled) => {
+  ipcMain.handle('window:fullscreen', async (_event, enabled) => {
     if (typeof enabled !== 'boolean') throw new Error('Invalid fullscreen request.');
-    window.setFullScreen(enabled);
+    if (!isMac) { window.setFullScreen(enabled); return; }
+    if (window.isFullScreen() === enabled) return;
+    const target = window;
+    await new Promise<void>((resolve, reject) => {
+      const cleanup = () => { clearTimeout(timer); target.removeListener('enter-full-screen', complete); target.removeListener('leave-full-screen', complete); target.removeListener('closed', closed); };
+      const complete = () => { cleanup(); resolve(); };
+      const closed = () => { cleanup(); reject(new Error('Presentation window closed during fullscreen transition.')); };
+      const timer = setTimeout(() => { cleanup(); reject(new Error('Fullscreen transition timed out.')); }, 10000);
+      if (enabled) target.once('enter-full-screen', complete); else target.once('leave-full-screen', complete);
+      target.once('closed', closed);
+      target.setFullScreen(enabled);
+    });
   });
   const requireSpeaker = (sender: Electron.WebContents) => {
     if (sender !== window.webContents) throw new Error('This operation is available only in the presenter window.');
@@ -561,5 +580,9 @@ if (locked) app.whenReady().then(async () => {
     } catch { /* The welcome screen remains usable when the prior project is unavailable. */ }
   })();
   await createWindow();
+  app.on('activate', () => {
+    if (window.isDestroyed()) void createWindow();
+    else { if (window.isMinimized()) window.restore(); window.show(); window.focus(); }
+  });
 });
-app.on('window-all-closed', () => app.quit());
+app.on('window-all-closed', () => { if (!isMac) app.quit(); });

@@ -83,6 +83,7 @@ export type PowerPointPlayback = { workspace: Workspace; session: PresentationSe
 export type PowerPointLaunch = { projectId: string; videoId: string };
 export type PowerPointTriggerState = { projectId: string | null; slideshow: boolean; error?: string };
 export interface DemoAPI {
+  readonly platform: string;
   powerPointAvailable: boolean;
   onPowerPointFocusError(listener: (message: string) => void): () => void;
   startPowerPointDemo(projectId: string, videoId: string, fullscreen: boolean, pauseIndicatorEnabled: boolean): Promise<PowerPointPlayback | null>;

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type PointerEvent } from 'rea
 import { mediaUrl, type PlaybackResult, type Video } from '../../shared/model';
 import { PlaybackController } from './controller';
 import { formatTime } from '../editor/Timeline';
+import { isMac, playbackShortcut } from '../platform';
 
 type PanelKind = 'timeline' | 'notes';
 type Panel = { kind: PanelKind; hover: boolean };
@@ -108,7 +109,7 @@ export function Player({ projects, exit, audienceId, initialFocus = true, pauseI
         else finish();
         return;
       }
-      if (event.code === 'Space' && event.ctrlKey) {
+      if (event.code === 'Space' && (event.ctrlKey || (isMac && event.metaKey && event.shiftKey))) {
         event.preventDefault();
         if (controlsEnabled) showPanel(visiblePanel.current?.kind === 'timeline' ? null : 'timeline');
         return;
@@ -206,7 +207,7 @@ export function Player({ projects, exit, audienceId, initialFocus = true, pauseI
             d={current?.state === 'item-ended' ? 'M12 1h3v14h-3zM1 1l10 7-10 7z' : 'm2 1 12 7-12 7z'} /></svg>
         </button>
         <output aria-label="Playback time">{formatTime(position)} / {formatTime(project.duration)}</output>
-        <small>Ctrl+Space: toggle / Space: play</small>
+        <small>{playbackShortcut}: toggle / Space: play</small>
       </div>
     </section>}
     {controlsEnabled && <aside ref={notesPanel} className={`playback-notes${notesOpen ? ' open' : ''}`} style={{ width: notesWidth }}

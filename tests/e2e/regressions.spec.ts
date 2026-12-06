@@ -4,12 +4,13 @@ import path from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import { Store } from '../../src/main/store';
 import type { Video } from '../../src/shared/model';
+import { commandKey, isMac, packagedExecutable, playbackShortcut } from './platform';
 
 let app: ElectronApplication, page: Page, root: string;
 async function launchApp(extraArgs: string[] = []) {
   const packaged = process.env.DEMOSIM_PACKAGED === '1';
   app = await electron.launch({
-    executablePath: packaged ? process.env.DEMOSIM_EXECUTABLE ?? path.join(process.cwd(), 'release', 'win-unpacked', 'Demo Simulator.exe') : undefined,
+    executablePath: packaged ? packagedExecutable() : undefined,
     // Keep screenshot colors independent of the monitor's color profile.
     args: [...(packaged ? [] : ['.']), `--user-data-dir=${path.join(root, 'profile')}`, '--force-color-profile=srgb', ...extraArgs], cwd: process.cwd()
   });
@@ -64,7 +65,10 @@ async function startAudience(button = 'Play project') {
   const audience = await opened;
   await expect(audience.getByTestId('stage')).toHaveAttribute('data-state', 'ready');
   await expect.poll(() => app.evaluate(({ BrowserWindow }) =>
-    BrowserWindow.getAllWindows().find(window => window.webContents.getURL().includes('audience=1'))!.isFullScreen())).toBe(true);
+    {
+      const audience = BrowserWindow.getAllWindows().find(window => window.webContents.getURL().includes('audience=1'))!;
+      return process.platform === 'darwin' ? audience.isSimpleFullScreen() : audience.isFullScreen();
+    })).toBe(true);
   await expect(page.locator('.editor-panel[data-presentation]')).toBeVisible();
   await focusSpeaker();
   return audience;
@@ -138,6 +142,8 @@ async function sendSlide(slideId: number, texts: string[]) {
     childProcess.slideObserver.stdout.write(JSON.stringify({ ...snapshot, windows: childProcess.powerPointWindows ?? [] }) + '\n');
   }, { available: true, slides: [{ key: 'a'.repeat(64), slideId, texts }] });
 }
+test.describe('PowerPoint slide playback', () => {
+test.skip(isMac, 'PowerPoint slide automation is Windows-only.');
 test('PowerPoint slide listener respects cancelled saves, disarms on project change, and has no monitor advisory', async () => {
   test.skip(process.platform !== 'win32');
   await importPlaybackVideo();
@@ -568,6 +574,58 @@ for (const layout of ['no-presenter', 'same-monitor', 'unavailable'] as const) t
   await audience.keyboard.press('Escape');
   await expect.poll(() => audience.isClosed()).toBe(true);
 });
+});
+test('native document shortcuts save, save as, create, and reopen projects', async () => {
+  await importPlaybackVideo();
+  const file = path.join(root, 'shortcuts.demosim'), copy = path.join(root, 'shortcuts-copy.demosim');
+  await page.getByLabel('Project name', { exact: true }).fill('Keyboard project');
+  await app.evaluate(({ dialog }, file) => {
+    dialog.showSaveDialog = async () => ({ canceled: false, filePath: file });
+  }, file);
+  await focusSpeaker();
+  await page.keyboard.press(`${commandKey}+S`);
+  await expect(page.locator('.save-status')).toContainText('shortcuts.demosim');
+  await app.evaluate(({ dialog }, file) => {
+    dialog.showSaveDialog = async () => ({ canceled: false, filePath: file });
+  }, copy);
+  await page.keyboard.press(`${commandKey}+Shift+S`);
+  await expect(page.locator('.save-status')).toContainText('shortcuts-copy.demosim');
+  await page.keyboard.press(`${commandKey}+N`);
+  await expect(page.getByLabel('Project name', { exact: true })).toHaveValue('Untitled project');
+  await page.evaluate(() => { window.confirm = () => true; });
+  await app.evaluate(({ dialog }, file) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [file] });
+  }, file);
+  await page.keyboard.press(`${commandKey}+O`);
+  await expect(page.getByLabel('Project name', { exact: true })).toHaveValue('Keyboard project');
+  await expect(page.getByLabel('Video name', { exact: true })).toHaveValue('playback');
+});
+test('macOS provides native editing menus and reopens its window on Dock activation', async () => {
+  test.skip(!isMac, 'Native macOS application lifecycle and menus.');
+  await importPlaybackVideo();
+  expect(await page.evaluate(() => window.demo.powerPointAvailable)).toBe(false);
+  await expect(page.getByRole('button', { name: 'Arm slide listener', exact: true })).toHaveCount(0);
+  await saveTo(path.join(root, 'dock.demosim'));
+  const menus = await app.evaluate(({ Menu }) => Menu.getApplicationMenu()!.items.map(item => item.role));
+  expect(menus).toContain('appmenu');
+  expect(menus).toContain('editmenu');
+  expect(menus).toContain('windowmenu');
+  const name = page.getByLabel('Project name', { exact: true });
+  await name.focus();
+  await page.keyboard.press('Meta+A');
+  await page.keyboard.press('Meta+C');
+  expect(await app.evaluate(({ clipboard }) => clipboard.readText())).toBe('Untitled project');
+  const closed = page.waitForEvent('close');
+  await app.evaluate(({ BrowserWindow }) => { BrowserWindow.getAllWindows()[0].close(); });
+  await closed;
+  expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)).toBe(0);
+  const opened = app.waitForEvent('window');
+  await app.evaluate(({ app }) => { app.emit('activate'); });
+  page = await opened;
+  page.on('dialog', async dialog => { if (dialog.type() !== 'beforeunload') await dialog.accept(); });
+  await expect(page.getByLabel('Video name', { exact: true })).toHaveValue('playback');
+  await expect(page.getByRole('button', { name: 'New project', exact: true })).toBeEnabled();
+});
 test('main player controls audience playback, keeps notes private, and restores editing on stop', async () => {
   await importPlaybackVideo();
   await page.getByLabel('Video name', { exact: true }).fill('First clip');
@@ -596,7 +654,7 @@ test('main player controls audience playback, keeps notes private, and restores 
   await expect(page.locator('.transport')).toHaveCount(1);
   await expect(audience.locator('body')).toHaveText('');
   await expect(audience.locator('button, input, textarea, aside')).toHaveCount(0);
-  await audience.keyboard.press('Control+Space');
+  await audience.keyboard.press(playbackShortcut);
   await expect(audience.locator('button, input, textarea, aside')).toHaveCount(0);
   await expect(page.locator('.video-list button').first()).toBeDisabled();
   await expect(page.getByLabel('Video name', { exact: true })).toHaveValue('First clip');
@@ -1163,13 +1221,13 @@ test('presentation keeps the cursor hidden over video even while paused or a pan
   await page.keyboard.press('Space');
   await expect(stage).toHaveAttribute('data-state', 'cue-paused');
   await expect(video).toHaveCSS('cursor', 'none');
-  await page.keyboard.press('Control+Space');
+  await page.keyboard.press(playbackShortcut);
   const drawer = page.getByRole('region', { name: 'Playback controls', exact: true });
   await expect(drawer).toHaveCSS('cursor', 'default');
   await expect(drawer.getByRole('slider')).toHaveCSS('cursor', 'default');
   await expect(drawer.getByRole('button', { name: 'Play', exact: true })).toHaveCSS('cursor', 'pointer');
   await expect(video).toHaveCSS('cursor', 'none');
-  await page.keyboard.press('Control+Space');
+  await page.keyboard.press(playbackShortcut);
   await page.keyboard.press('Enter');
   await expect(stage).toHaveAttribute('data-state', 'playing');
   await expect(video).toHaveCSS('cursor', 'none');
@@ -1566,8 +1624,13 @@ test(`playback drawer pauses, seeks, navigates pauses, resumes, and restarts the
   const indicatorPixel = async () => {
     const bounds = (await indicator.boundingBox())!;
     const png = await page.screenshot({ clip: { x: bounds.x + bounds.width - 4, y: bounds.y + bounds.height - 4, width: 1, height: 1 }, scale: 'css' });
-    return app.evaluate(({ nativeImage }, png) =>
-      [...nativeImage.createFromBuffer(Buffer.from(png, 'base64')).toBitmap().subarray(0, 3)].reverse(), png.toString('base64'));
+    return page.evaluate(async png => {
+      const image = new Image(); image.src = `data:image/png;base64,${png}`; await image.decode();
+      const canvas = document.createElement('canvas'); canvas.width = canvas.height = 1;
+      const context = canvas.getContext('2d')!;
+      context.drawImage(image, 0, 0);
+      return [...context.getImageData(0, 0, 1, 1).data].slice(0, 3);
+    }, png.toString('base64'));
   };
   await expect(stage).toHaveAttribute('data-state', 'ready');
   await expect(video).toHaveCSS('clip-path', 'none');
@@ -1577,7 +1640,7 @@ test(`playback drawer pauses, seeks, navigates pauses, resumes, and restarts the
   await expect.poll(() => page.evaluate(() => document.hasFocus())).toBe(true);
   await page.keyboard.press('Space');
   await expect(stage).toHaveAttribute('data-state', 'playing');
-  await page.keyboard.press('Control+Space');
+  await page.keyboard.press(playbackShortcut);
   await expect(stage).toHaveAttribute('data-state', 'manually-paused');
   await expect(video).toHaveCSS('clip-path', 'none');
   await expect(indicator).toHaveCount(0);
@@ -1652,12 +1715,12 @@ test(`playback drawer pauses, seeks, navigates pauses, resumes, and restarts the
   await drawer.getByRole('button', { name: 'Play', exact: true }).click();
   await expect(stage).toHaveAttribute('data-state', 'playing');
   await expect(drawer).toHaveCount(0);
-  await page.keyboard.press('Control+Space');
+  await page.keyboard.press(playbackShortcut);
   await expect(stage).toHaveAttribute('data-state', 'manually-paused');
-  await page.keyboard.press('Control+Space');
+  await page.keyboard.press(playbackShortcut);
   await expect(drawer).toHaveCount(0);
   await expect(video).toHaveJSProperty('paused', true);
-  await page.keyboard.press('Control+Space');
+  await page.keyboard.press(playbackShortcut);
   await drawer.getByRole('button', { name: 'Start of video', exact: true }).click();
   await page.keyboard.press('Space');
   await expect(drawer).toHaveCount(0);
@@ -1681,14 +1744,14 @@ test(`playback drawer pauses, seeks, navigates pauses, resumes, and restarts the
   await expect(stage).toHaveAttribute('data-state', 'playing');
   await expect(video).toHaveCSS('clip-path', 'none');
   await expect(indicator).toHaveCount(0);
-  await page.keyboard.press('Control+Space');
+  await page.keyboard.press(playbackShortcut);
   await drawer.getByRole('button', { name: 'Seek to pause 2: Pause 2', exact: true }).click();
   await page.keyboard.press('Space');
   await expect(stage).toHaveAttribute('data-state', 'playlist-ended');
   await expect(video).toHaveCSS('clip-path', 'none');
   await expect(indicator).toHaveCSS('background-color', 'rgb(255, 0, 0)');
   expect(await indicatorPixel()).toEqual([255, 0, 0]);
-  await page.keyboard.press('Control+Space');
+  await page.keyboard.press(playbackShortcut);
   await expectPlayedTrack();
   await drawer.getByRole('button', { name: 'Start of video', exact: true }).click();
   await expect(stage).toHaveAttribute('data-state', 'manually-paused');
@@ -1922,7 +1985,7 @@ test('presentation hover notes follow pause overrides, inherited defaults, and b
   await page.clock.pauseAt(new Date('2026-01-01T00:00:01Z'));
   const { width, height } = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
   for (const [index, expected] of [[1, 'Custom first-pause talking points.'], [2, 'Inherited talking points.'], [3, 'No notes for this section.']] as const) {
-    await page.keyboard.press('Control+Space');
+    await page.keyboard.press(playbackShortcut);
     await page.mouse.move(width / 2, height / 2);
     await page.clock.runFor(1500);
     await expect(drawer).toBeVisible();
