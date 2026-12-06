@@ -5,7 +5,7 @@ import { powerPointWindows, readPowerPointWindows, slideDemo, PowerPointSlideTri
 describe('PowerPoint visible slide triggers', () => {
   const videos = [{ id: 'aci', name: 'ACI' }, { id: 'blob', name: 'Blob rdma' }];
   const frame = (slideId: number, texts: string[], available = true): PowerPointSlideSnapshot =>
-    ({ available, windows: [], slides: [{ key: '111', slideId, texts }] });
+    ({ available, windows: [], slides: [{ key: 'a'.repeat(64), slideId, texts }] });
   it('matches a complete visible line, including multiline text and case differences', () => {
     expect(slideDemo(['Title\rDemo: aci\rDetails'], videos)).toBe('aci');
     expect(slideDemo([' Demo: Blob rdma '], videos)).toBe('blob');
@@ -18,19 +18,19 @@ describe('PowerPoint visible slide triggers', () => {
   it('fires once on entering a slide, not on arming, polling, or temporary COM unavailability', () => {
     const gate = new PowerPointSlideTrigger();
     expect(gate.update(frame(1, ['Demo: ACI']), videos)).toBeNull();
-    expect(gate.update(frame(2, ['Demo: Blob rdma']), videos)).toBe('blob');
+    expect(gate.update(frame(2, ['Demo: Blob rdma']), videos)).toEqual({ videoId: 'blob', key: 'a'.repeat(64), slideId: 2 });
     expect(gate.update(frame(2, ['Demo: Blob rdma']), videos)).toBeNull();
     expect(gate.update(frame(0, [], false), videos)).toBeNull();
     expect(gate.update(frame(2, ['Demo: Blob rdma']), videos)).toBeNull();
     expect(gate.update(frame(3, []), videos)).toBeNull();
-    expect(gate.update(frame(2, ['Demo: Blob rdma']), videos)).toBe('blob');
+    expect(gate.update(frame(2, ['Demo: Blob rdma']), videos)).toEqual({ videoId: 'blob', key: 'a'.repeat(64), slideId: 2 });
   });
   it('does not guess between simultaneous requests from multiple slideshow windows', () => {
     const gate = new PowerPointSlideTrigger();
     gate.update({ available: true, windows: [], slides: [] }, videos);
     expect(() => gate.update({ available: true, windows: [], slides: [
       ...frame(1, ['Demo: ACI']).slides,
-      { key: '222', slideId: 1, texts: ['Demo: Blob rdma'] }
+      { key: 'b'.repeat(64), slideId: 1, texts: ['Demo: Blob rdma'] }
     ] }, videos)).toThrow('Multiple PowerPoint slideshows');
   });
   it.runIf(process.platform === 'win32')('starts and stops the native COM observer without launching PowerPoint', async () => {
@@ -39,11 +39,24 @@ describe('PowerPoint visible slide triggers', () => {
     try {
       const snapshot = await new Promise<PowerPointSlideSnapshot>((resolve, reject) => {
         timer = setTimeout(() => reject(new Error('PowerPoint observer timed out.')), 10000);
-        stop = watchPowerPointSlides(resolve, reject);
+        stop = watchPowerPointSlides(resolve, reject).stop;
       });
       expect(typeof snapshot.available).toBe('boolean');
       expect(Array.isArray(snapshot.slides)).toBe(true);
       expect(Array.isArray(snapshot.windows)).toBe(true);
+    } finally { clearTimeout(timer); stop(); }
+  }, 12000);
+  it.runIf(process.platform === 'win32')('native observer acknowledges an advance for an unrelated slideshow without advancing it', async () => {
+    let stop = () => {};
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const result = await new Promise<string>((resolve, reject) => {
+        timer = setTimeout(() => reject(new Error('PowerPoint advance acknowledgement timed out.')), 10000);
+        const observer = watchPowerPointSlides(() => {}, reject, result => resolve(result.advance));
+        stop = observer.stop;
+        observer.advance({ key: '0'.repeat(64), slideId: 1 });
+      });
+      expect(result).toBe('skipped');
     } finally { clearTimeout(timer); stop(); }
   }, 12000);
 });
