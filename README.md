@@ -212,6 +212,8 @@ npm run test:packaged
 
 `package` produces a per-user Windows installer, extract-once ZIP, and direct `win-unpacked` executable. `test:packaged` runs the Electron scenarios against the direct packaged executable.
 
+Dependency overrides keep the packaging toolchain on patched `cross-spawn`, `tar`, `glob` (through updated Electron archive helpers), and `minimatch` releases. Legacy consumers retain compatible minimatch 3.x/5.x APIs. The local `rimraf` dependency in `scripts/temp-cleanup` replaces only the callback/synchronous literal-path cleanup used by the legacy installer's `temp` package with Node's `fs.rm`; it is not a general-purpose rimraf or glob replacement. Keep its root dependency and `$rimraf` override together so clean installs resolve it correctly. Its compatibility tests cover both cleanup paths. After dependency changes, run `npm ci`, `npm audit`, the tests, and packaging; do not remove these overrides until upstream dependencies no longer need them.
+
 Close the packaged app before rebuilding it. To build and test alongside an open instance without replacing its files:
 
 ```powershell

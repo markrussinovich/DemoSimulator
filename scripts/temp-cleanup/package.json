@@ -1,0 +1,7 @@
+{
+  "name": "rimraf",
+  "version": "2.6.3-demosim.1",
+  "private": true,
+  "main": "index.cjs",
+  "engines": { "node": ">=22.12.0" }
+}
