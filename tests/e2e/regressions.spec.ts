@@ -77,6 +77,53 @@ async function focusSpeaker() {
   })).toBe(true);
   await expect.poll(() => page.evaluate(() => document.hasFocus())).toBe(true);
 }
+test('MOV imports, seeks, round-trips through a project, and plays', async () => {
+  const file = process.env.DEMOSIM_MOV_FILE;
+  test.skip(!file, 'Set DEMOSIM_MOV_FILE to a local H.264 MOV recording.');
+  await page.getByRole('button', { name: 'New project', exact: true }).click();
+  await app.evaluate(({ dialog }, file) => {
+    dialog.showOpenDialog = async (_window, options) => {
+      if (!options.filters?.some(filter => filter.extensions.includes('mov'))) throw new Error('MOV is missing from the video picker.');
+      return { canceled: false, filePaths: [file] };
+    };
+  }, file!);
+  await page.getByRole('button', { name: 'Add video', exact: true }).click();
+  await expect(page.getByLabel('Video name', { exact: true })).toHaveValue(path.parse(file!).name);
+  const preview = page.locator('.preview');
+  await expect(preview).toHaveJSProperty('readyState', 4);
+  const seekTime = await preview.evaluate((video: HTMLVideoElement) => video.duration / 2);
+  await preview.evaluate((video: HTMLVideoElement, time) => new Promise<void>(resolve => {
+    video.addEventListener('seeked', () => resolve(), { once: true });
+    video.currentTime = time;
+  }), seekTime);
+  await page.getByRole('button', { name: 'Add pause point', exact: true }).click();
+  const projectFile = path.join(root, 'mov.demosim');
+  await saveTo(projectFile);
+  await page.getByRole('button', { name: 'New project', exact: true }).click();
+  await app.evaluate(({ dialog }, file) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [file] });
+  }, projectFile);
+  await page.getByRole('button', { name: 'Open project', exact: true }).click();
+  await expect(preview).toHaveJSProperty('readyState', 4);
+  const workspace = await page.evaluate(() => window.demo.currentProject());
+  expect(workspace!.catalog.videos[0].media).toMatch(/\.mov$/);
+  expect(workspace!.catalog.videos[0].cues[0].time).toBeCloseTo(seekTime, 2);
+  const response = await page.evaluate(async media => {
+    const response = await fetch(`demo-media://asset/${media}`, { headers: { Range: 'bytes=0-31' } });
+    return { status: response.status, type: response.headers.get('content-type'), length: (await response.arrayBuffer()).byteLength };
+  }, workspace!.catalog.videos[0].media);
+  expect(response).toEqual({ status: 206, type: 'video/quicktime', length: 32 });
+  await preview.evaluate((video: HTMLVideoElement) => video.play());
+  await expect.poll(() => preview.evaluate((video: HTMLVideoElement) => video.currentTime)).toBeGreaterThan(.1);
+  await preview.evaluate((video: HTMLVideoElement) => video.pause());
+  await page.getByLabel('Fullscreen presentation', { exact: true }).uncheck();
+  await page.getByRole('button', { name: 'Play this video', exact: true }).click();
+  const stage = page.getByTestId('stage');
+  await expect(stage).toHaveAttribute('data-state', 'ready');
+  await expect(stage.locator('video')).toHaveJSProperty('readyState', 4);
+  await page.keyboard.press('Escape');
+  await expect(stage).toHaveCount(0);
+});
 test('main player controls audience playback, keeps notes private, and restores editing on stop', async () => {
   await importPlaybackVideo();
   await page.getByLabel('Video name', { exact: true }).fill('First clip');

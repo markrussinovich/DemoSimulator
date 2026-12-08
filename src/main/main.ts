@@ -138,7 +138,7 @@ if (locked) app.whenReady().then(async () => {
     try {
       const url = new URL(request.url);
       const media = url.pathname.slice(1);
-      if (url.hostname !== 'asset' || !/^[a-f0-9-]+\.(mp4|webm)$/.test(media)) return new Response('Not found', { status: 404 });
+      if (url.hostname !== 'asset' || !/^[a-f0-9-]+\.(mp4|webm|mov)$/.test(media)) return new Response('Not found', { status: 404 });
       const presentationId = url.searchParams.get('presentation');
       const file = presentationId ? (presentation?.session.id === presentationId && presentation.media.get(media)) : await requiredStore().mediaPath(media);
       if (!file) return new Response('Media unavailable', { status: 404 });
@@ -153,7 +153,7 @@ if (locked) app.whenReady().then(async () => {
       }
       if (start > end || start >= size) return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${size}` } });
       const headers: Record<string, string> = {
-        'Content-Type': media.endsWith('.mp4') ? 'video/mp4' : 'video/webm',
+        'Content-Type': media.endsWith('.mov') ? 'video/quicktime' : media.endsWith('.mp4') ? 'video/mp4' : 'video/webm',
         'Accept-Ranges': 'bytes', 'Content-Length': String(end - start + 1),
         'Access-Control-Allow-Origin': '*'
       };
@@ -258,7 +258,7 @@ if (locked) app.whenReady().then(async () => {
     return true;
   }));
   ipcMain.handle('media:import', () => operation(async signal => {
-    const result = await dialog.showOpenDialog(window, { filters: [{ name: 'Demo video (cursor-free)', extensions: ['mp4', 'webm'] }], properties: ['openFile'] });
+    const result = await dialog.showOpenDialog(window, { filters: [{ name: 'Demo video (cursor-free)', extensions: ['mp4', 'webm', 'mov'] }], properties: ['openFile'] });
     if (result.canceled) return null;
     progress('Loading...');
     return requiredStore().importMedia(result.filePaths[0], signal, progress);

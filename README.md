@@ -60,7 +60,7 @@ Measured interactive launches of the final package were **0.3–1.6 seconds**, c
 ## Create, save and open
 
 1. **New project** (Ctrl+N): creates a blank project immediately, with no workspace setup.
-2. Name the project and **Add video**. Imported MP4/WebM files are copied; originals are never edited.
+2. Name the project and **Add video**. Imported MP4/WebM/MOV files are copied; originals are never edited.
 3. Drag video rows to reorder them, or select a video and use **Move up / Move down**. **Remove video** removes only that entry from the project.
 4. **Save** (Ctrl+S): choose a `.demosim` file on first save. The single file includes the videos, their order, and all pause points. Later saves update it.
 5. **Open project** (Ctrl+O): open a `.demosim` file. **Save as...** (Ctrl+Shift+S) writes an independent copy without changing the prior file.
@@ -180,6 +180,8 @@ Remove-Item Env:\DEMOSIM_EXECUTABLE
 
 Unit tests need no sample recordings. Electron workflow tests use two local MP4s in `Samples\` and a locally generated WebM with audio. The recordings are deliberately excluded from Git: provide two MP4 recordings before running `test:e2e` or `test:packaged`. The current sample workflow expects its first alphabetically sorted recording to have a duration of approximately 101.133 seconds; adjust that fixture metadata in `tests\e2e\demo.spec.ts` when substituting recordings.
 
+The optional MOV workflow test uses `DEMOSIM_MOV_FILE` pointing to a local H.264 MOV recording outside the repository. It verifies import, seeking, project save/reopen, and playback.
+
 Workflows cover document lifecycle and cancellation, old-format migration, drag/reorder, marker move/delete/cancel, keyboard alternatives, responsive layout, frame reference comparisons, silent playback, preview cue stops, focus handling and one-step next-video playback.
 
 For native window startup measurements:
@@ -204,7 +206,7 @@ The renderer is sandboxed with context isolation and no Node integration. A narr
 
 ## Limits
 
-MP4 (H.264/AAC) and WebM are supported subject to runtime decoding capabilities. HTML video can transiently overshoot before seeking back to a pause point; it is not a frame-exact editing engine. Verify your recording on the demo machine, including physical Alt-Tab and monitor placement.
+MP4 (H.264/AAC), MOV (H.264), and WebM are supported subject to runtime decoding capabilities. MOV is a container; recordings using other codecs, such as ProRes, may need conversion to H.264. HTML video can transiently overshoot before seeking back to a pause point; it is not a frame-exact editing engine. Verify your recording on the demo machine, including physical Alt-Tab and monitor placement.
 
 Recorded-cursor removal, recording, trimming, compositing, transcoding, and cloud services are not included. **A cursor baked into a recording remains visible.**
 

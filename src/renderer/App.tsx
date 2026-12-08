@@ -18,12 +18,12 @@ async function probe(url: string): Promise<{ duration: number; width: number; he
       video.onerror = null; video.onloadeddata = null; video.ondurationchange = null; video.ontimeupdate = null;
       video.removeAttribute('src'); video.load();
     };
-    video.onerror = () => finish(new Error('Unsupported or corrupt video. Use MP4 (H.264/AAC) or WebM.'));
+    video.onerror = () => finish(new Error('Unsupported or corrupt video. Use MP4 or MOV with H.264 video, or WebM.'));
     const ready = () => {
       if (done || video.readyState < 2) return;
       if (video.duration === Infinity && !discovering) { discovering = true; video.currentTime = 1e10; return; }
       if (discovering && !Number.isFinite(video.duration)) return;
-      if (!Number.isFinite(video.duration) || video.duration <= 0 || !video.videoWidth) finish(new Error('Video duration unavailable. Re-encode as seekable MP4 or WebM.'));
+      if (!Number.isFinite(video.duration) || video.duration <= 0 || !video.videoWidth) finish(new Error('Video duration unavailable. Re-encode as seekable MP4, MOV, or WebM.'));
       else finish();
     };
     video.onloadeddata = ready; video.ondurationchange = ready; video.ontimeupdate = ready; video.src = url;
@@ -405,7 +405,7 @@ export function App() {
                 </button>
               </li>)}
             </ol>
-            {!(presentation?.videos ?? ordered).length && <div className="list-empty">Add your cursor-free MP4 or WebM videos to this project.</div>}
+            {!(presentation?.videos ?? ordered).length && <div className="list-empty">Add your cursor-free MP4, WebM, or MOV videos to this project.</div>}
           </div>
           <div className="video-actions">
             <button disabled={editingDisabled || !video || selectedIndex <= 0} onClick={() => reorder(selectedIndex, selectedIndex - 1)}>Move up</button>

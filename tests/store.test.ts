@@ -13,8 +13,8 @@ async function workspace() {
   roots.push(root); return { root, store: await Store.open(root) };
 }
 afterEach(async () => { for (const root of roots.splice(0)) await fs.rm(root, { recursive: true, force: true }); });
-async function video(store: Store): Promise<Video> {
-  const source = path.join(store.path, 'source.mp4');
+async function video(store: Store, extension = '.mp4'): Promise<Video> {
+  const source = path.join(store.path, `source${extension}`);
   await fs.writeFile(source, 'test-media-bytes');
   const media = await store.importMedia(source, new AbortController().signal, () => {});
   return { id: randomUUID(), name: 'Demo video', media: media.media, duration: 5, width: 640, height: 360, cues: [{ id: randomUUID(), name: 'Pause', time: 1.5 }] };
@@ -29,9 +29,9 @@ async function archive(file: string, value: unknown, media?: Video) {
   const writing = pipeline(zip.outputStream, createWriteStream(file)); zip.end(); await writing;
 }
 describe('multi-video project documents', () => {
-  it('round-trips an ordered project with cues and deduplicated media without its originals', async () => {
+  it.each(['.mp4', '.webm', '.mov', '.MOV'])('round-trips %s with cues and deduplicated media without its originals', async extension => {
     const a = await workspace(), b = await workspace();
-    const v = await video(a.store);
+    const v = await video(a.store, extension);
     v.notes = 'Opening talking points\nKeep this formatting.';
     v.cues.push({ id: randomUUID(), name: 'Custom notes', time: 3, notes: 'Explain this result instead.' });
     const catalog = projectCatalog([v, { ...v, id: randomUUID(), name: 'Second video' }]);
@@ -39,13 +39,14 @@ describe('multi-video project documents', () => {
     await a.store.save(catalog);
     const file = path.join(a.root, 'demo.demosim');
     await a.store.exportBundle(catalog.projects[0].id, file, new AbortController().signal, () => {});
-    await fs.rm(path.join(a.root, 'source.mp4'));
+    await fs.rm(path.join(a.root, `source${extension}`));
     await b.store.importBundle(file, false, new AbortController().signal, () => {});
     const loaded = (await Store.open(b.root)).snapshot().catalog;
     expect(loaded.projects).toEqual(catalog.projects);
     expect(loaded.videos[0].cues).toEqual(v.cues);
     expect(loaded.videos[0].notes).toBe(v.notes);
     expect(loaded.videos[0].media).toBe(loaded.videos[1].media);
+    expect(path.extname(loaded.videos[0].media)).toBe(extension.toLowerCase());
     expect(await fs.readFile(await b.store.mediaPath(loaded.videos[0].media), 'utf8')).toBe('test-media-bytes');
   });
   it('saves and reopens an empty project', async () => {

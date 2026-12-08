@@ -52,7 +52,7 @@ export class PlaybackController {
         this.discovering = true; video.currentTime = 1e10; return;
       }
       if (this.discovering && !Number.isFinite(video.duration)) return;
-      if (!Number.isFinite(video.duration) || video.duration <= 0) { this.fail('Video duration is unavailable. Re-encode as MP4 (H.264/AAC) or seekable WebM.'); return; }
+      if (!Number.isFinite(video.duration) || video.duration <= 0) { this.fail('Video duration is unavailable. Re-encode as seekable MP4 or MOV with H.264 video, or WebM.'); return; }
       if (Math.abs(video.duration - this.projects[this.index].duration) > .5) { this.fail('Media changed since this project was saved. Reimport the recording.'); return; }
       const play = this.playAfterLoad;
       this.playAfterLoad = false;
@@ -66,7 +66,7 @@ export class PlaybackController {
       this.settleHold();
     });
     listen('ended', () => this.finishEndedItem());
-    listen('error', () => this.fail('Video could not be decoded. Check the media file and use MP4 (H.264/AAC) or WebM.'));
+    listen('error', () => this.fail('Video could not be decoded. Check the media file and use MP4 or MOV with H.264 video, or WebM.'));
     listen('waiting', () => {
       this.buffering = true;
       if (this.state === 'playing') this.armTimeout('Playback stalled. Check the media file and restart.');

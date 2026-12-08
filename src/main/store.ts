@@ -72,7 +72,7 @@ export class Store {
     await this.save({ ...catalog, videos: catalog.videos.map(video => ({ ...video, media: mapping.get(video.media)! })) });
   }
   async mediaPath(media: string) {
-    if (!/^[a-f0-9-]+\.(mp4|webm)$/.test(media)) throw new Error('Invalid managed media name.');
+    if (!/^[a-f0-9-]+\.(mp4|webm|mov)$/.test(media)) throw new Error('Invalid managed media name.');
     const base = await fs.realpath(path.join(this.path, 'media'));
     const file = await fs.realpath(path.join(base, media));
     if (path.dirname(file).toLowerCase() !== base.toLowerCase()) throw new Error('Media path escapes the workspace.');
@@ -102,7 +102,7 @@ export class Store {
   }
   async importMedia(source: string, signal: AbortSignal, progress: Progress) {
     const ext = path.extname(source).toLowerCase();
-    if (ext !== '.mp4' && ext !== '.webm') throw new Error('Choose MP4 or WebM.');
+    if (ext !== '.mp4' && ext !== '.webm' && ext !== '.mov') throw new Error('Choose MP4, WebM, or MOV.');
     const media = `${randomUUID()}${ext}`;
     const target = path.join(this.path, 'media', media);
     try { await copy(source, target, signal, progress); }
@@ -196,7 +196,7 @@ async function extractArchive(source: string, directory: string, signal: AbortSi
         signal.throwIfAborted();
         const name = entry.fileName;
         if (!safeArchivePath(name) || names.has(name.toLowerCase()) ||
-          (name !== 'catalog.json' && !/^media\/[a-f0-9-]+\.(mp4|webm)$/.test(name)) ||
+          (name !== 'catalog.json' && !/^media\/[a-f0-9-]+\.(mp4|webm|mov)$/.test(name)) ||
           ((entry.externalFileAttributes >>> 16) & 0xf000) === 0xa000)
           throw new Error('Unsafe or unexpected archive entry.');
         names.add(name.toLowerCase()); count++; expanded += entry.uncompressedSize;
