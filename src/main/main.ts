@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, protocol, screen, session, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, protocol, screen, session, shell } from 'electron';
 import path from 'node:path';
 import { promises as fs, createReadStream, type Stats } from 'node:fs';
 import { Readable } from 'node:stream';
@@ -70,8 +70,11 @@ function presentationDisplays() {
 function autoStartPresentation() {
   const current = presentation;
   if (!current?.autoStart || current.state?.state !== 'ready' || !current.readyToShow) return;
-  if (!current.window.isVisible()) { current.window.show(); current.window.focus(); }
-  if (applicationFocused()) {
+  if (!current.window.isVisible()) {
+    if (process.platform === 'darwin') app.focus({ steal: true });
+    current.window.show(); current.window.focus();
+  }
+  if (current.autoStart && applicationFocused()) {
     current.autoStart = false;
     sendFocus();
     current.window.webContents.send('presentation:command', { kind: 'input', input: 'space' });
@@ -188,6 +191,8 @@ async function startPresentation(displayId: number, value: unknown, powerPointRe
   const videos = videoSchema.array().min(1).max(10000).parse(value);
   const source = requiredStore();
   const media = new Map(await Promise.all([...new Set(videos.map(video => video.media))].map(async media => [media, await source.mediaPath(media)] as const)));
+  // Loading a hidden renderer behind fullscreen PowerPoint can stall for seconds.
+  if (process.platform === 'darwin' && autoStart) app.focus({ steal: true });
   const normal = window.getNormalBounds();
   const windowed = screen.getDisplayMatching(normal).id === display.id ? normal : {
     x: display.workArea.x, y: display.workArea.y,
@@ -195,12 +200,13 @@ async function startPresentation(displayId: number, value: unknown, powerPointRe
   };
   const audience = new BrowserWindow({
     ...(local && !localFullscreen ? windowed : display.bounds),
-    show: false, frame: false, fullscreen: autoStart && (localFullscreen ?? true),
-    autoHideMenuBar: true, skipTaskbar: autoStart, title: 'Demo Simulator - Audience',
+    show: false, frame: false, fullscreen: process.platform !== 'darwin' && autoStart && (localFullscreen ?? true),
+    autoHideMenuBar: true, skipTaskbar: process.platform === 'win32' && autoStart, title: 'Demo Simulator - Audience',
     backgroundColor: '#000000',
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false,
       sandbox: true, backgroundThrottling: false }
   });
+  if (process.platform === 'darwin' && autoStart && (localFullscreen ?? true)) audience.setSimpleFullScreen(true);
   audience.setMenu(null);
   audience.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   audience.webContents.on('will-navigate', event => event.preventDefault());
@@ -214,8 +220,11 @@ async function startPresentation(displayId: number, value: unknown, powerPointRe
     window.hide();
     window.minimize();
     audience.setAlwaysOnTop(true, 'screen-saver');
+    if (process.platform === 'darwin') audience.setVisibleOnAllWorkspaces(true, {
+      visibleOnFullScreen: true, skipTransformProcessType: true
+    });
   }
-  audience.on('focus', sendFocus); audience.on('blur', queueFocus);
+  audience.on('focus', () => { sendFocus(); autoStartPresentation(); }); audience.on('blur', queueFocus);
   audience.on('closed', () => { if (presentation?.window === audience) closePresentation(); });
   audience.webContents.on('render-process-gone', () => {
     if (presentation?.window === audience) closePresentation('Audience playback stopped unexpectedly. Start the presentation again.');
@@ -237,8 +246,10 @@ function powerPointOutput() {
   const displays = screen.getAllDisplays();
   const detected = powerPointWindows(powerPointTrigger?.windows ?? []);
   const current = screen.getDisplayMatching(window.getNormalBounds());
-  const audience = detected ? screen.getDisplayMatching(screen.screenToDipRect(null, detected.slideshow.bounds)) : current;
-  const presenter = detected?.presenter && screen.getDisplayMatching(screen.screenToDipRect(null, detected.presenter.bounds));
+  const displayFor = (bounds: Electron.Rectangle) => screen.getDisplayMatching(
+    process.platform === 'win32' ? screen.screenToDipRect(null, bounds) : bounds);
+  const audience = detected ? displayFor(detected.slideshow.bounds) : current;
+  const presenter = detected?.presenter && displayFor(detected.presenter.bounds);
   const speaker = displays.find(display => display.id === presenter?.id && display.id !== audience.id);
   const local = !speaker;
   return { audience, speaker: speaker ?? current, local, returnWindow: local ? detected?.slideshow : detected?.presenter };
@@ -279,6 +290,12 @@ async function createWindow() {
   await window.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
 }
 if (locked) app.whenReady().then(async () => {
+  if (process.platform === 'darwin') {
+    app.setActivationPolicy('regular');
+    Menu.setApplicationMenu(Menu.buildFromTemplate([
+      { role: 'appMenu' }, { role: 'editMenu' }, { role: 'windowMenu' }
+    ]));
+  }
   session.defaultSession.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false));
   protocol.handle('demo-media', async request => {
     try {
@@ -420,7 +437,7 @@ if (locked) app.whenReady().then(async () => {
   ipcMain.handle('powerpoint:disarm-trigger', event => { requireSpeaker(event.sender); disarmPowerPointTrigger(); });
   ipcMain.handle('powerpoint:arm-trigger', (event, id) => operation(async signal => {
     requireSpeaker(event.sender);
-    if (process.platform !== 'win32') throw new Error('PowerPoint slide observation is supported on Windows.');
+    if (process.platform !== 'win32' && process.platform !== 'darwin') throw new Error('PowerPoint slide observation is supported on Windows and macOS.');
     if (!projectFile || id !== selectedProjectId || !requiredStore().snapshot().catalog.projects.some(project => project.id === id))
       throw new Error('Save this project before arming its slide listener.');
     disarmPowerPointTrigger();
@@ -461,7 +478,7 @@ if (locked) app.whenReady().then(async () => {
   ipcMain.handle('powerpoint:start', (event, projectId: string, videoId: string, fullscreen: boolean, pauseIndicatorEnabled: boolean) => operation(async signal => {
     requireSpeaker(event.sender);
     if (typeof fullscreen !== 'boolean' || typeof pauseIndicatorEnabled !== 'boolean') throw new Error('Invalid PowerPoint playback output.');
-    if (process.platform !== 'win32') throw new Error('PowerPoint slide playback is supported on Windows.');
+    if (process.platform !== 'win32' && process.platform !== 'darwin') throw new Error('PowerPoint slide playback is supported on Windows and macOS.');
     if (!powerPointTrigger || powerPointTrigger.projectId !== projectId) throw new Error('Arm this project before starting a slide demo.');
     const file = powerPointTrigger.file;
     if (presentation) throw new Error('Stop the current presentation before launching another demo.');
@@ -561,5 +578,12 @@ if (locked) app.whenReady().then(async () => {
     } catch { /* The welcome screen remains usable when the prior project is unavailable. */ }
   })();
   await createWindow();
+  if (process.platform === 'darwin') app.on('activate', () => {
+    if (presentation) {
+      if (!presentation.autoStart) { presentation.window.show(); presentation.window.focus(); }
+      return;
+    }
+    if (!window.isDestroyed()) { if (window.isMinimized()) window.restore(); window.show(); window.focus(); }
+  });
 });
 app.on('window-all-closed', () => app.quit());

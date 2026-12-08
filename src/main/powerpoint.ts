@@ -1,6 +1,7 @@
 import { execFile, spawn } from 'node:child_process';
 import path from 'node:path';
 import { z } from 'zod';
+import { runMacPowerPoint } from './powerpoint-macos';
 
 const windowSchema = z.object({
   handle: z.string().regex(/^[1-9]\d{0,18}$/), pid: z.number().int().positive(),
@@ -91,6 +92,7 @@ async function runBridge(command: string, signal?: AbortSignal) {
 }
 
 export async function readPowerPointWindows(): Promise<PowerPointWindow[]> {
+  if (process.platform === 'darwin') return slideSnapshotSchema.parse(await runMacPowerPoint('snapshot')).windows;
   if (process.platform !== 'win32') return [];
   const result = await runBridge(`
 $windows = @([DemoPowerPoint]::Snapshot() | ForEach-Object {
@@ -102,6 +104,8 @@ ConvertTo-Json -InputObject $windows -Compress -Depth 4`);
 }
 
 export async function focusPowerPoint(window: PowerPointWindow, signal?: AbortSignal): Promise<boolean> {
+  if (process.platform === 'darwin')
+    return z.boolean().parse(await runMacPowerPoint('focus', { ...windowSchema.parse(window), ownerPid: process.pid }, signal));
   if (process.platform !== 'win32') return false;
   const target = windowSchema.parse(window);
   return JSON.parse(await runBridge(`[DemoPowerPoint]::Focus(${target.handle}, ${target.pid}, ${process.pid}) | ConvertTo-Json -Compress`, signal)) === true;
@@ -266,6 +270,30 @@ while ($true) {
 
 export function watchPowerPointSlides(onSnapshot: (snapshot: PowerPointSlideSnapshot) => void, onError: (error: Error) => void,
   onAdvance?: (result: AdvanceResult) => void) {
+  if (process.platform === 'darwin') {
+    let stopped = false, timer: ReturnType<typeof setTimeout> | undefined;
+    const controller = new AbortController();
+    const advances: PowerPointSlideTarget[] = [];
+    const poll = async () => {
+      try {
+        while (!stopped && advances.length) {
+          const result = advanceResultSchema.parse(await runMacPowerPoint('advance', advances.shift()!, controller.signal));
+          if (!stopped) onAdvance?.(result);
+        }
+        if (stopped) return;
+        const snapshot = slideSnapshotSchema.parse(await runMacPowerPoint('snapshot', {}, controller.signal));
+        if (!stopped) onSnapshot(snapshot);
+      } catch (error) {
+        if (!stopped) { stopped = true; controller.abort(); onError(error instanceof Error ? error : new Error(String(error))); }
+      }
+      if (!stopped) timer = setTimeout(() => { void poll(); }, 250);
+    };
+    timer = setTimeout(() => { void poll(); }, 0);
+    return {
+      stop: () => { stopped = true; clearTimeout(timer); controller.abort(); },
+      advance: (slide: PowerPointSlideTarget) => { if (!stopped) advances.push(slideTargetSchema.parse(slide)); }
+    };
+  }
   const executable = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   const script = `$ErrorActionPreference = 'Stop'\n[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)\n${bridge}\n${slideObserver}`;
   const child = spawn(executable, ['-NoProfile', '-NonInteractive', '-STA', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],

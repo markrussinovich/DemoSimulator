@@ -24,11 +24,23 @@ If no release is listed, the first signed build has not yet been published.
 
 ### Run from source
 
-Prerequisites: Windows, Git, and Node.js 22.12 or later with npm.
+Prerequisites: Windows or macOS, Git, and Node.js 22.12 or later with npm. PowerPoint integration requires the installed desktop version of Microsoft PowerPoint.
+
+On Windows:
 
 ```powershell
 git clone https://github.com/markrussinovich/DemoSimulator.git
 Set-Location DemoSimulator
+npm ci
+npm run build
+npm start
+```
+
+On macOS:
+
+```sh
+git clone https://github.com/markrussinovich/DemoSimulator.git
+cd DemoSimulator
 npm ci
 npm run build
 npm start
@@ -47,7 +59,17 @@ npm run package
 
 Packaging creates the direct application, an installer, and an extract-once ZIP in `release\`. Build outputs and sample recordings are not checked into this repository.
 
-### Launch a packaged build
+### Build and launch a macOS application
+
+```sh
+npm run build
+npx electron-builder --mac --dir --config.mac.identity=-
+open "release/mac-arm64/Demo Simulator.app"
+```
+
+The path above is for Apple Silicon; on an Intel Mac, use `release/mac/Demo Simulator.app`. This creates a local, ad-hoc-signed app, not an Apple Developer ID-signed or notarized distribution. The release workflow currently publishes Windows builds only. Close the packaged app before rebuilding it; launch it again afterward to load main-process changes. Keep recordings and test decks outside the checkout, for example in a folder under Documents.
+
+### Launch a packaged Windows build
 
 Run **`Demo Simulator.cmd`** from this source folder after packaging, or open **`release\win-unpacked\Demo Simulator.exe`** directly.
 
@@ -68,6 +90,8 @@ Measured interactive launches of the final package were **0.3–1.6 seconds**, c
 The header shows saved/unsaved status and the filename. New/Open and closing warn about unsaved edits. Presentation can use unsaved edits without forcing a save. Saving large videos takes time; a floating progress notification allows cancellation and the prior saved file remains intact until the new archive is complete. Progress and error notifications do not move the editor controls.
 
 Projects are cached locally for media playback and reopening after launch. These caches are not the portable project file; use **Save** to preserve and share edits.
+
+Imported videos are embedded copies: editing or replacing the original MOV/MP4/WebM does not update an existing project. Reimport the revised recording and save the project. On Mac, use Command+N, Command+O, and Command+S for New, Open, and Save.
 
 ## Edit the timeline
 
@@ -112,9 +136,11 @@ Hover-opened panels stay open while the pointer is inside, including after resum
 
 During presentation, the real OS cursor stays hidden over the video, including while paused. It appears only over an open timeline or notes panel and error-recovery buttons; the editor keeps its normal cursors. Video playback is always muted in both the editor and player; original audio tracks remain intact in the project files. The final video holds its last frame; it never loops automatically. Use the playback controls to return to its start, or exit and play again.
 
+Mouse movement and clicks still work while the cursor is hidden. A stationary pointer or permission dialog visible inside the recording is part of the video, not a live control; Demo Simulator cannot remove either. Dismiss recording-related dialogs before capturing, disable cursor capture, and inspect the resulting clip before importing it.
+
 ### Private presenter screen and audience monitor
 
-Use Windows **Extend** display mode (Win+P), not Duplicate. Keep the editor on your presenter screen, choose another monitor under **Presentation display**, then select **Play project** or **Play this video**.
+Use Windows **Extend** display mode (Win+P), not Duplicate, or configure an extended rather than mirrored display in macOS **System Settings > Displays**. Keep the editor on your presenter screen, choose another monitor under **Presentation display**, then select **Play project** or **Play this video**.
 
 The audience monitor shows only fullscreen video, with no controls, notes, or status messages. Your **main player** controls it directly: the existing video, timeline, Reset, Play/Pause, frame-step buttons, pause selector, and Presenter notes all follow audience playback. There is no separate presentation toolbar, timeline, or video preview. Drag the handle below the video to resize it; the height is remembered. The audience window owns playback and authored pauses; the main player's muted video follows it.
 
@@ -122,27 +148,27 @@ While presenting, scrub the main timeline, select a pause marker or notes entry 
 
 **Stop presenting** or Escape closes the audience window. When returning to the same project, the editor selects the current video after a mid-video stop, or the next video after an end; it stays on the final video if there is no next one. This selection behavior also applies to single-screen presentation. Reordered videos are matched by identity; a removed video or a different open project is not selected. Disconnecting the audience monitor or moving the editor onto it stops presentation.
 
-### Play a demo from PowerPoint (Windows)
+### Play a demo from PowerPoint (Windows and macOS)
 
 Start Demo Simulator, open your saved project, and choose **Arm slide listener**. Put a visible line such as **Demo: ACI** on a PowerPoint slide, using the video's name from that project. Entering that slide during Slide Show starts only that video, with its authored pauses, in a video-only overlay without bringing the editor forward. Names are matched case-insensitively; ambiguous names or multiple demo lines are rejected. Text boxes, grouped text, and table cells are supported.
 
 To launch from a button, put the trigger text on a separate slide and link a shape or button to it using PowerPoint's **Place in This Document** option. You can hide the trigger slide from normal progression and add a Return button linking back. No external application hyperlink, macro, or add-in is needed.
 
-PowerPoint-triggered playback automatically follows PowerPoint's layout, independently of Demo Simulator's **Presentation display** selection. When **Presenter View** and the slideshow occupy different monitors, fullscreen video covers PowerPoint's slideshow monitor without exposing controls, notes, or pause/end indicators. Otherwise playback uses a single-screen overlay on the slideshow monitor (or Demo Simulator's monitor if detection is unavailable), following the **Fullscreen** checkbox and the saved **Pause/end indicator** setting just like normal playback. Hover at the bottom edge for playback controls or the right edge for notes; the panels pause playback when opened and stay open until the pointer leaves, even after **Play** or **Space** resumes. The existing main player stays minimized; restore it from the taskbar if you need its controls or private notes. Unsaved edits and existing playback require confirmation before replacement.
+PowerPoint-triggered playback automatically follows PowerPoint's layout, independently of Demo Simulator's **Presentation display** selection. When **Presenter View** and the slideshow occupy different monitors, fullscreen video covers PowerPoint's slideshow monitor without exposing controls, notes, or pause/end indicators. Otherwise playback uses a single-screen overlay on the slideshow monitor (or Demo Simulator's monitor if detection is unavailable), following the **Fullscreen** checkbox and the saved **Pause/end indicator** setting just like normal playback. Hover at the bottom edge for playback controls or the right edge for notes; the panels pause playback when opened and stay open until the pointer leaves, even after **Play** or **Space** resumes. The existing main player stays minimized; restore it from the Windows taskbar or macOS **Window > Demo Simulator** if you need its controls or private notes. Unsaved edits and existing playback require confirmation before replacement.
 
-Automatic layout detection uses PowerPoint's native top-level window classes, not localized window titles, and converts physical window bounds to Electron display coordinates for mixed-DPI displays. The already-running Windows PowerShell slide observer refreshes the layout alongside slide text; there is no new window-detection process at demo launch. Unavailable or ambiguous layout detection falls back to single-screen playback.
+Automatic layout detection uses native window geometry rather than localized window titles. Windows converts physical window bounds to Electron display coordinates for mixed-DPI displays; macOS uses native display points. The slide observer refreshes the layout alongside slide text, so demo launch reuses the latest detection. Unavailable or ambiguous layout detection falls back to single-screen playback.
 
 After the final video ends, click anywhere in the video overlay or press a key, including Space or Right Arrow, to dismiss it and return to PowerPoint. While the listener remains armed, this also advances the original slideshow to its next slide, but only if it is still on the slide that triggered the demo. PowerPoint's normal end-of-show behavior applies if that was the last slide. The dismiss input is consumed rather than forwarded to the slideshow, so it does not advance twice. Escape or **Stop presenting** before the video finishes returns without advancing. The editor stays minimized when returning to PowerPoint. Windows may restrict foreground activation; if it cannot be restored, switch back to PowerPoint manually.
 
-Demo Simulator must already be running and explicitly armed. The listener attaches to an existing PowerPoint instance through Windows COM automation; it does not start PowerPoint or change Defender settings. If automation is unavailable, use manual playback. Arming while already on a trigger slide does not start playback: leave and re-enter it. Repeated polling, temporary automation interruptions, and stopping on the same slide do not restart the demo. Triggers encountered during an existing audience presentation or file operation are ignored. **Disarm slide listener** stops observation; changing projects, saving to a different file, or quitting also disarms it. Arming is not retained between app launches.
+Demo Simulator must already be running and explicitly armed. The listener attaches to an existing PowerPoint instance through Windows COM automation or macOS Apple Events; it does not start PowerPoint or change system security settings. On Mac, allow the request to control Microsoft PowerPoint. If denied, enable it under **System Settings > Privacy & Security > Automation**, then re-arm the listener. When running from source, the request may be attributed to Electron or the terminal host. Accessibility and Screen Recording permission are not required. If automation is unavailable, use manual playback. Arming while already on a trigger slide does not start playback: leave and re-enter it. Repeated polling, temporary automation interruptions, and stopping on the same slide do not restart the demo. Triggers encountered during an existing audience presentation or file operation are ignored. **Disarm slide listener** stops observation; changing projects, saving to a different file, or quitting also disarms it. Arming is not retained between app launches.
 
-Arming prepares an uncached single-project file before listening. Subsequent launches reuse its validated extracted media while the saved file and loaded catalog remain unchanged; an externally changed file is reloaded. Slide and layout detection poll every 100 ms; creating the video window and decoding its first frame still take a small amount of time.
+Arming prepares an uncached single-project file before listening. Subsequent launches reuse its validated extracted media while the saved file and loaded catalog remain unchanged; an externally changed file is reloaded. Slide and layout detection poll every 100 ms on Windows and 250 ms after each native query on Mac; creating the video window and decoding its first frame still take a small amount of time. On Mac, the overlay covers the slideshow without entering a separate fullscreen Space, and Demo Simulator remains available in the Dock and Command+Tab. Playback starts on the trigger slide; do not advance again to start it. The observer retries if a slide changes while its text is being read, avoiding mismatched trigger and return-slide identities.
 
 To use the deck on another computer, copy the `.demosim` project there, start Demo Simulator, open it, and arm the listener. Trigger slides reference video names, not file paths. If you move or rename the project file, reopen it and re-arm the listener.
 
 ## Delete a project
 
-Choose **Delete project** after **Save as...** in the toolbar and confirm. Saved `.demosim` files move to the Windows Recycle Bin; unsaved projects are discarded. Original video recordings and other recovered projects are preserved. Deleting the last open project returns to the welcome screen.
+Choose **Delete project** after **Save as...** in the toolbar and confirm. Saved `.demosim` files move to the Windows Recycle Bin or macOS Trash; unsaved projects are discarded. Original video recordings and other recovered projects are preserved. Deleting the last open project returns to the welcome screen.
 
 ## Previous projects
 
@@ -199,6 +225,19 @@ Remove-Item Env:\DEMOSIM_EXECUTABLE
 Unit tests need no sample recordings. Electron workflow tests use two local MP4s in `Samples\` and a locally generated WebM with audio. The recordings are deliberately excluded from Git: provide two MP4 recordings before running `test:e2e` or `test:packaged`. The current sample workflow expects its first alphabetically sorted recording to have a duration of approximately 101.133 seconds; adjust that fixture metadata in `tests\e2e\demo.spec.ts` when substituting recordings.
 
 The optional MOV workflow test uses `DEMOSIM_MOV_FILE` pointing to a local H.264 MOV recording outside the repository. It verifies import, seeking, project save/reopen, and playback.
+
+On macOS with PowerPoint installed, set `DEMOSIM_TEST_POWERPOINT=1` and run `npx playwright test regressions.spec.ts --grep "macOS PowerPoint"` after building. These opt-in tests create and close their own temporary slideshows and verify playback within three seconds on the trigger slide, completion/advance, and early cancellation in windowed and fullscreen PowerPoint shows. Set `DEMOSIM_MOV_FILE` to test a real recording. Optionally set `DEMOSIM_POWERPOINT_FILE` to a saved deck in Documents with `Demo: <recording name>` on slide 2 and a non-trigger slide 3; tests use and remove a temporary copy beside it without modifying the original.
+
+To test the locally packaged Apple Silicon app:
+
+```sh
+DEMOSIM_PACKAGED=1 \
+DEMOSIM_EXECUTABLE="$PWD/release/mac-arm64/Demo Simulator.app/Contents/MacOS/Demo Simulator" \
+DEMOSIM_TEST_POWERPOINT=1 \
+npx playwright test tests/e2e/regressions.spec.ts --grep "macOS PowerPoint"
+```
+
+These workflows use isolated app profiles. The native macOS bridge also has unit coverage for grouped/table trigger text, window matching, Automation errors, cancellation, slide-transition consistency, and guarded advancement. Run it with `npx vitest run tests/powerpoint.test.ts tests/powerpoint-macos.test.ts`.
 
 Workflows cover document lifecycle and cancellation, old-format migration, drag/reorder, marker move/delete/cancel, keyboard alternatives, responsive layout, frame reference comparisons, silent playback, preview cue stops, focus handling and one-step next-video playback.
 

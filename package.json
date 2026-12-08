@@ -43,6 +43,12 @@
     "productName": "Demo Simulator",
     "files": ["dist/main/**/*", "dist/renderer/**/*", "dist/THIRD_PARTY_NOTICES.txt", "package.json", "LICENSE"],
     "directories": { "output": "release" },
+    "mac": {
+      "entitlements": "scripts/entitlements.mac.plist",
+      "extendInfo": {
+        "NSAppleEventsUsageDescription": "Demo Simulator observes PowerPoint slides to play named demos and returns to the slideshow when playback ends."
+      }
+    },
     "win": { "target": ["nsis", "zip"], "signAndEditExecutable": false },
     "nsis": {
       "oneClick": true,

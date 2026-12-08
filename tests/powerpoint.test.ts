@@ -33,7 +33,7 @@ describe('PowerPoint visible slide triggers', () => {
       { key: 'b'.repeat(64), slideId: 1, texts: ['Demo: Blob rdma'] }
     ] }, videos)).toThrow('Multiple PowerPoint slideshows');
   });
-  it.runIf(process.platform === 'win32')('starts and stops the native COM observer without launching PowerPoint', async () => {
+  it.runIf(process.platform === 'win32' || process.platform === 'darwin')('starts and stops the native observer without launching PowerPoint', async () => {
     let stop = () => {};
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
@@ -46,7 +46,7 @@ describe('PowerPoint visible slide triggers', () => {
       expect(Array.isArray(snapshot.windows)).toBe(true);
     } finally { clearTimeout(timer); stop(); }
   }, 12000);
-  it.runIf(process.platform === 'win32')('native observer acknowledges an advance for an unrelated slideshow without advancing it', async () => {
+  it.runIf(process.platform === 'win32' || process.platform === 'darwin')('native observer acknowledges an advance for an unrelated slideshow without advancing it', async () => {
     let stop = () => {};
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {

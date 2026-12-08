@@ -6,7 +6,7 @@ function subscribe<T>(channel: string, listener: (value: T) => void) {
   return () => ipcRenderer.removeListener(channel, handler);
 }
 const api: DemoAPI = {
-  powerPointAvailable: process.platform === 'win32',
+  powerPointAvailable: process.platform === 'win32' || process.platform === 'darwin',
   onPowerPointFocusError: listener => subscribe('powerpoint:focus-error', listener),
   startPowerPointDemo: (projectId, videoId, fullscreen, pauseIndicatorEnabled) => ipcRenderer.invoke('powerpoint:start', projectId, videoId, fullscreen, pauseIndicatorEnabled),
   armPowerPointTrigger: projectId => ipcRenderer.invoke('powerpoint:arm-trigger', projectId),

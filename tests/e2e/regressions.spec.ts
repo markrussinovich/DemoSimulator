@@ -2,6 +2,8 @@ import { test, expect, _electron as electron, type ElectronApplication, type Pag
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
+import { execFile, execFileSync } from 'node:child_process';
+import { promisify } from 'node:util';
 import { Store } from '../../src/main/store';
 import type { Video } from '../../src/shared/model';
 
@@ -37,13 +39,13 @@ async function saveTo(file: string) {
   await expect(page.locator('.save-status')).toContainText('Saved');
   await expect(page.locator('.notice[role="status"]')).toHaveCount(0);
 }
-async function importPlaybackVideo() {
+async function importPlaybackVideo(file = path.join(process.cwd(), 'tests', 'e2e', 'playback.webm')) {
   await page.getByRole('button', { name: 'New project', exact: true }).click();
   await app.evaluate(({ dialog }, file) => {
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [file] });
-  }, path.join(process.cwd(), 'tests', 'e2e', 'playback.webm'));
+  }, file);
   await page.getByRole('button', { name: 'Add video', exact: true }).click();
-  await expect(page.getByLabel('Video name', { exact: true })).toHaveValue('playback');
+  await expect(page.getByLabel('Video name', { exact: true })).toHaveValue(path.parse(file).name);
   await expect(page.locator('.preview')).toHaveJSProperty('readyState', 4);
 }
 async function chooseAudienceDisplay() {
@@ -124,6 +126,112 @@ test('MOV imports, seeks, round-trips through a project, and plays', async () =>
   await expect(stage.locator('video')).toHaveJSProperty('readyState', 4);
   await page.keyboard.press('Escape');
   await expect(stage).toHaveCount(0);
+});
+for (const mode of ['window', 'speaker']) test(`macOS PowerPoint ${mode} show enters a named demo, returns after completion, and cancels without advancing`, async () => {
+  test.skip(process.platform !== 'darwin' || process.env.DEMOSIM_TEST_POWERPOINT !== '1',
+    'Requires installed PowerPoint and explicit permission to create a temporary slideshow.');
+  const apple = async (script: string, ...args: string[]) => (await promisify(execFile)('/usr/bin/osascript',
+    ['-e', script, '--', ...args], { encoding: 'utf8', timeout: 15000 })).stdout.trim();
+  const media = process.env.DEMOSIM_MOV_FILE ?? path.join(process.cwd(), 'tests', 'e2e', 'playback.webm');
+  const deck = process.env.DEMOSIM_POWERPOINT_FILE;
+  const deckCopy = deck ? path.join(path.dirname(deck), `DemoSimulator-Test-${randomUUID()}.pptx`) : '';
+  if (deck) await fs.copyFile(deck, deckCopy);
+  if (deck) {
+    execFileSync('/usr/bin/open', ['-a', 'Microsoft PowerPoint', deckCopy], { timeout: 10000 });
+    await expect.poll(() => apple(`on run argv
+      tell application "Microsoft PowerPoint" to return exists presentation (item 1 of argv)
+    end run`, path.basename(deckCopy))).toBe('true');
+  }
+  const name = deck ? await apple(`on run argv
+    tell application "Microsoft PowerPoint"
+      set p to presentation (item 1 of argv)
+      set show type of slide show settings of p to slide show type ${mode}
+      set show with presenter of slide show settings of p to false
+      run slide show slide show settings of p
+      return name of p
+    end tell
+  end run`, path.basename(deckCopy)) : await apple(`on run argv
+  tell application "Microsoft PowerPoint"
+    set p to make new presentation
+    repeat with titleText in {"DemoSimulator integration test", item 1 of argv, "Integration complete"}
+      set s to make new slide at end of p with properties {layout:slide layout title only}
+      set content of text range of text frame of shape 1 of s to titleText as text
+    end repeat
+    set show type of slide show settings of p to slide show type ${mode}
+    set show with presenter of slide show settings of p to false
+    run slide show slide show settings of p
+    return name of p
+  end tell
+  end run`, `Demo: ${path.parse(media).name}`);
+  const command = (action: string) => apple(`on run argv
+    tell application "Microsoft PowerPoint"
+      ${action} slideshow view of slide show window of presentation (item 1 of argv)
+    end tell
+  end run`, name);
+  const position = () => apple(`on run argv
+    tell application "Microsoft PowerPoint" to return current show position of slideshow view of slide show window of presentation (item 1 of argv)
+  end run`, name);
+  const activationPolicy = () => execFileSync('/usr/bin/osascript', ['-l', 'JavaScript', '-e',
+    `ObjC.import("AppKit"); $.NSRunningApplication.runningApplicationWithProcessIdentifier(${app.process().pid}).activationPolicy`],
+  { encoding: 'utf8', timeout: 10000 }).trim();
+  try {
+    await importPlaybackVideo(media);
+    await saveTo(path.join(root, 'Native PowerPoint.demosim'));
+    await page.getByRole('button', { name: 'Arm slide listener', exact: true }).click();
+    await expect(page.getByText('Listening for Demo: video name', { exact: true })).toBeVisible();
+    const enteredAt = Date.now();
+    let createdAfter = 0;
+    const opened = app.waitForEvent('window', { timeout: 3000 }).then(audience => { createdAfter = Date.now() - enteredAt; return audience; });
+    await command('go to next slide');
+    let audience = await opened;
+    await expect(audience.getByTestId('stage')).toHaveAttribute('data-state', 'playing', { timeout: 3000 });
+    console.log(`PowerPoint ${mode} trigger: window ${createdAfter} ms, playing ${Date.now() - enteredAt} ms`);
+    expect(Date.now() - enteredAt).toBeLessThan(3000);
+    expect(await position()).toBe('2');
+    expect(execFileSync('/usr/bin/osascript', ['-l', 'JavaScript', '-e',
+      'ObjC.import("AppKit"); ObjC.import("CoreGraphics"); var w=ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(17,0))); String(w.filter(function(w){return w.kCGWindowBounds.Width>100 && w.kCGWindowBounds.Height>100 && w.kCGWindowLayer>=0})[0].kCGWindowOwnerPID)'],
+    { encoding: 'utf8', timeout: 10000 }).trim()).toBe(String(app.process().pid));
+    expect(activationPolicy()).toBe('0');
+    expect(await app.evaluate(({ BrowserWindow }) => {
+      const overlay = BrowserWindow.getAllWindows().find(w => w.webContents.getURL().includes('audience=1'))!;
+      return { simple: overlay.isSimpleFullScreen(), native: overlay.isFullScreen() };
+    })).toEqual({ simple: true, native: false });
+    await audience.locator('video').evaluate((video: HTMLVideoElement) => { video.playbackRate = 8; });
+    await expect(audience.getByTestId('stage')).toHaveAttribute('data-state', 'playlist-ended');
+    await audience.keyboard.press('Space');
+    await expect.poll(() => audience.isClosed()).toBe(true);
+    await expect.poll(position).toBe('3');
+    expect(activationPolicy()).toBe('0');
+    await expect.poll(() => execFileSync('/usr/bin/osascript', ['-l', 'JavaScript', '-e',
+      'ObjC.import("AppKit"); $.NSWorkspace.sharedWorkspace.frontmostApplication.bundleIdentifier.js'],
+    { encoding: 'utf8', timeout: 10000 }).trim()).toBe('com.microsoft.Powerpoint');
+    const reopened = app.waitForEvent('window');
+    await command('go to previous slide');
+    audience = await reopened;
+    await expect(audience.getByTestId('stage')).toHaveAttribute('data-state', 'playing');
+    await audience.keyboard.press('Escape');
+    await expect.poll(() => audience.isClosed()).toBe(true);
+    expect(await position()).toBe('2');
+    expect(activationPolicy()).toBe('0');
+    await page.evaluate(() => window.demo.disarmPowerPointTrigger());
+    await expect.poll(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)).toBe(1);
+    await app.evaluate(({ app }) => { app.emit('activate', {}, false); });
+    await expect.poll(() => app.evaluate(({ BrowserWindow }) => ({
+      visible: BrowserWindow.getAllWindows()[0].isVisible(), minimized: BrowserWindow.getAllWindows()[0].isMinimized()
+    }))).toEqual({ visible: true, minimized: false });
+  } finally {
+    await page.evaluate(() => window.demo.disarmPowerPointTrigger());
+    await apple(`on run argv
+      tell application "Microsoft PowerPoint"
+        set p to presentation (item 1 of argv)
+        try
+          exit slide show slideshow view of slide show window of p
+        end try
+        close p saving no
+      end tell
+    end run`, name);
+    if (deck) await fs.rm(deckCopy, { force: true });
+  }
 });
 async function mockPowerPoint(detected = true, presenter = false) {
   await app.evaluate(({ screen, dialog }, { detected, presenter }) => {
