@@ -41,7 +41,7 @@ test.beforeAll(async () => {
   projectFile = path.join(root, 'Sample presentation.demosim');
   const packaged = process.env.DEMOSIM_PACKAGED === '1', start = Date.now();
   app = await electron.launch({
-    executablePath: packaged ? process.env.DEMOSIM_EXECUTABLE ?? path.join(process.cwd(), 'release', 'win-unpacked', 'Demo Simulator.exe') : undefined,
+    executablePath: packaged ? process.env.DEMOSIM_EXECUTABLE ?? path.join(process.cwd(), 'release', 'win-unpacked', 'DemoSimulator.exe') : undefined,
     args: [...(packaged ? [] : ['.']), `--user-data-dir=${path.join(root, 'profile')}`], cwd: process.cwd()
   });
   page = await app.firstWindow();
@@ -493,7 +493,7 @@ test('the last multi-video project restores quickly on relaunch, including its p
   await app.close();
   const packaged = process.env.DEMOSIM_PACKAGED === '1', start = Date.now();
   app = await electron.launch({
-    executablePath: packaged ? process.env.DEMOSIM_EXECUTABLE ?? path.join(process.cwd(), 'release', 'win-unpacked', 'Demo Simulator.exe') : undefined,
+    executablePath: packaged ? process.env.DEMOSIM_EXECUTABLE ?? path.join(process.cwd(), 'release', 'win-unpacked', 'DemoSimulator.exe') : undefined,
     args: [...(packaged ? [] : ['.']), `--user-data-dir=${path.join(root, 'profile')}`], cwd: process.cwd()
   });
   page = await app.firstWindow();

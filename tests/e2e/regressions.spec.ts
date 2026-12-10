@@ -11,7 +11,7 @@ let app: ElectronApplication, page: Page, root: string;
 async function launchApp(extraArgs: string[] = []) {
   const packaged = process.env.DEMOSIM_PACKAGED === '1';
   app = await electron.launch({
-    executablePath: packaged ? process.env.DEMOSIM_EXECUTABLE ?? path.join(process.cwd(), 'release', 'win-unpacked', 'Demo Simulator.exe') : undefined,
+    executablePath: packaged ? process.env.DEMOSIM_EXECUTABLE ?? path.join(process.cwd(), 'release', 'win-unpacked', 'DemoSimulator.exe') : undefined,
     // Keep screenshot colors independent of the monitor's color profile.
     args: [...(packaged ? [] : ['.']), `--user-data-dir=${path.join(root, 'profile')}`, '--force-color-profile=srgb', ...extraArgs], cwd: process.cwd()
   });

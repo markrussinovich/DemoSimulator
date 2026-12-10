@@ -42,10 +42,11 @@
     "@electron/asar": "4.3.4",
     "@electron/universal": "3.0.6",
     "cross-spawn": "^7.1.1",
-    "tar": "^8.0.2",
+    "tar": "8.0.5",
     "minimatch@^3": "^3.1.5",
     "minimatch@^5": "^5.1.9",
-    "minimatch": "^11.0.10",
+    "minimatch": "11.0.10",
+    "glob@^14": "14.0.7",
     "rimraf": "$rimraf"
   },
   "build": {
@@ -59,7 +60,7 @@
         "NSAppleEventsUsageDescription": "Demo Simulator observes PowerPoint slides to play named demos and returns to the slideshow when playback ends."
       }
     },
-    "win": { "target": ["nsis", "zip"], "signAndEditExecutable": false },
+    "win": { "target": ["nsis", "zip"], "executableName": "DemoSimulator", "signAndEditExecutable": false },
     "nsis": {
       "oneClick": true,
       "perMachine": false,

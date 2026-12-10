@@ -138,7 +138,7 @@ jobs:
       - name: Test packaged application
         env:
           DEMOSIM_PACKAGED: "1"
-          DEMOSIM_EXECUTABLE: ${{ github.workspace }}\release\win-unpacked\Demo Simulator.exe
+          DEMOSIM_EXECUTABLE: ${{ github.workspace }}\release\win-unpacked\DemoSimulator.exe
         run: npx playwright test regressions.spec.ts
 
       - name: Log in to Azure for signing
@@ -155,8 +155,8 @@ jobs:
           signing-account-name: ${{ env.SIGNING_ACCOUNT }}
           certificate-profile-name: ${{ env.SIGNING_PROFILE }}
           files: |
-            ${{ github.workspace }}\release\win-unpacked\Demo Simulator.exe
-            ${{ github.workspace }}\release\win-arm64-unpacked\Demo Simulator.exe
+            ${{ github.workspace }}\release\win-unpacked\DemoSimulator.exe
+            ${{ github.workspace }}\release\win-arm64-unpacked\DemoSimulator.exe
           file-digest: SHA256
           timestamp-rfc3161: http://timestamp.acs.microsoft.com
           timestamp-digest: SHA256
@@ -175,7 +175,7 @@ jobs:
         shell: pwsh
         run: |
           foreach ($directory in 'win-unpacked', 'win-arm64-unpacked') {
-            $exe = "release\$directory\Demo Simulator.exe"
+            $exe = "release\$directory\DemoSimulator.exe"
             $signature = Get-AuthenticodeSignature $exe
             if ($signature.Status -ne 'Valid') {
               throw "Signature on $exe is '$($signature.Status)': $($signature.StatusMessage)"
@@ -227,7 +227,7 @@ jobs:
           $notes = @(
             'Signed portable Windows builds for x64 and ARM64.'
             ''
-            'Download the ZIP for your processor, extract it, and run Demo Simulator.exe.'
+            'Download the ZIP for your processor, extract it, and run DemoSimulator.exe.'
             'The executable is code-signed and timestamped. SmartScreen may still warn until the download builds reputation.'
             ''
             'SHA256:'

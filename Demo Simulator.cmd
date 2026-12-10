@@ -1,2 +1,2 @@
 @echo off
-start "" "%~dp0release\win-unpacked\Demo Simulator.exe" %*
+start "" "%~dp0release\win-unpacked\DemoSimulator.exe" %*

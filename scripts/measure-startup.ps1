@@ -10,7 +10,7 @@ try {
   $watch = [Diagnostics.Stopwatch]::StartNew()
   $launcher = Start-Process -FilePath $executablePath -ArgumentList "--user-data-dir=$profile" -PassThru
   for ($attempt = 0; $attempt -lt 200; $attempt++) {
-    $candidates = Get-CimInstance Win32_Process -Filter "Name = 'Demo Simulator.exe'" | Where-Object { $_.CommandLine -like "*$profile*" }
+    $candidates = Get-CimInstance Win32_Process -Filter "Name = 'DemoSimulator.exe'" | Where-Object { $_.CommandLine -like "*$profile*" }
     foreach ($candidate in $candidates) {
       $process = Get-Process -Id $candidate.ProcessId -ErrorAction SilentlyContinue
       if ($process -and $process.MainWindowTitle -eq 'Demo Simulator' -and $process.Responding) {

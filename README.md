@@ -16,9 +16,9 @@ Recorded-cursor removal is not implemented. Start with cursor-free recordings; a
 
 1. Open the [latest release](https://github.com/markrussinovich/DemoSimulator/releases/latest).
 2. Download `DemoSimulator-<version>-win-x64.zip` for **Intel/AMD PCs**, or `DemoSimulator-<version>-win-arm64.zip` for **Windows on ARM**.
-3. Extract the entire ZIP into a folder, keep its files together, and run **`Demo Simulator.exe`**. No installer, Node.js, or source checkout is required.
+3. Extract the entire ZIP into a folder, keep its files together, and run **`DemoSimulator.exe`**. No installer, Node.js, or source checkout is required.
 
-The executable inside each release ZIP is code-signed and timestamped. To inspect its signature, right-click `Demo Simulator.exe`, choose **Properties > Digital Signatures**, select the signature, and choose **Details**. Windows should report that the digital signature is OK. SmartScreen may still show a reputation warning for a new download.
+The executable inside each release ZIP is code-signed and timestamped. To inspect its signature, right-click `DemoSimulator.exe`, choose **Properties > Digital Signatures**, select the signature, and choose **Details**. Windows should report that the digital signature is OK. SmartScreen may still show a reputation warning for a new download.
 
 If no release is listed, the first signed build has not yet been published.
 
@@ -71,9 +71,9 @@ The path above is for Apple Silicon; on an Intel Mac, use `release/mac/Demo Simu
 
 ### Launch a packaged Windows build
 
-Run **`Demo Simulator.cmd`** from this source folder after packaging, or open **`release\win-unpacked\Demo Simulator.exe`** directly.
+Run **`Demo Simulator.cmd`** from this source folder after packaging, or open **`release\win-unpacked\DemoSimulator.exe`** directly.
 
-For another machine, install **`release\Demo Simulator Setup 1.1.1.exe`**, then use its desktop/Start menu shortcut. Alternatively, extract the 1.1.1 ZIP **once**, keep the extracted files together, and run `Demo Simulator.exe`. Node.js is not needed.
+For another machine, install **`release\Demo Simulator Setup 1.1.1.exe`**, then use its desktop/Start menu shortcut. Alternatively, extract the 1.1.1 ZIP **once**, keep the extracted files together, and run `DemoSimulator.exe`. Node.js is not needed.
 
 **Do not use the old `Demo Simulator 1.0.0.exe` portable launcher.** That format decompresses Electron into a temporary directory every time it starts, causing the long delay. The new installer and extract-once ZIP avoid this. Startup also no longer waits for the previous project to load before showing the editor shell. Local builds are unsigned; use the signed release downloads above for a signed executable.
 
@@ -219,7 +219,7 @@ Close the packaged app before rebuilding it. To build and test alongside an open
 ```powershell
 npm run build
 npx electron-builder --win nsis zip --config.directories.output=release\updated
-$env:DEMOSIM_EXECUTABLE = Join-Path $PWD 'release\updated\win-unpacked\Demo Simulator.exe'
+$env:DEMOSIM_EXECUTABLE = Join-Path $PWD 'release\updated\win-unpacked\DemoSimulator.exe'
 npm run test:packaged
 Remove-Item Env:\DEMOSIM_EXECUTABLE
 ```
@@ -246,7 +246,7 @@ Workflows cover document lifecycle and cancellation, old-format migration, drag/
 For native window startup measurements:
 
 ```powershell
-.\scripts\measure-startup.ps1 -Executable '.\release\win-unpacked\Demo Simulator.exe'
+.\scripts\measure-startup.ps1 -Executable '.\release\win-unpacked\DemoSimulator.exe'
 ```
 
 Import limits: 32 GiB compressed/expanded project archive, 20,000 entries, and 16 MiB manifest. Unsafe paths, symlinks, duplicate paths, unsupported schemas and missing references are rejected.
