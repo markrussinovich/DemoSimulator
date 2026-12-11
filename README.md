@@ -22,6 +22,14 @@ The executable inside each release ZIP is code-signed and timestamped. To inspec
 
 If no release is listed, the first signed build has not yet been published.
 
+### Download the signed macOS build
+
+1. Open the [latest release](https://github.com/markrussinovich/DemoSimulator/releases/latest).
+2. Download `DemoSimulator-<version>-mac-universal.zip`. The same download runs on **Apple Silicon and Intel Macs**.
+3. Extract the ZIP, drag **Demo Simulator.app** into **Applications**, and open it.
+
+The release app is Developer ID-signed, timestamped, and notarized by Apple, with the notarization ticket attached for offline verification. macOS can still show its normal first-open confirmation and request Automation permission for PowerPoint. Do not disable Gatekeeper or remove quarantine to bypass a failed verification. Older releases may not contain a macOS download; the first requires the Apple signing setup below.
+
 ### Run from source
 
 Prerequisites: Windows or macOS, Git, and Node.js 22.12 or later with npm. PowerPoint integration requires the installed desktop version of Microsoft PowerPoint.
@@ -67,7 +75,7 @@ npx electron-builder --mac --dir --config.mac.identity=-
 open "release/mac-arm64/Demo Simulator.app"
 ```
 
-The path above is for Apple Silicon; on an Intel Mac, use `release/mac/Demo Simulator.app`. This creates a local, ad-hoc-signed app, not an Apple Developer ID-signed or notarized distribution. The release workflow currently publishes Windows builds only. Close the packaged app before rebuilding it; launch it again afterward to load main-process changes. Keep recordings and test decks outside the checkout, for example in a folder under Documents.
+The path above is for Apple Silicon; on an Intel Mac, use `release/mac/Demo Simulator.app`. This creates a local, ad-hoc-signed app, not an Apple Developer ID-signed or notarized distribution. Add `--universal` to build both architectures in `release/mac-universal/Demo Simulator.app`. Close the packaged app before rebuilding it; launch it again afterward to load main-process changes. Keep recordings and test decks outside the checkout, for example in a folder under Documents.
 
 ### Launch a packaged Windows build
 
@@ -184,7 +192,9 @@ Raw session snapshots and machine-specific discovery data are not included. Down
 
 ## Signed releases
 
-The Release workflow builds, tests, signs, and publishes portable x64 and ARM64 Windows ZIPs when application changes reach `main`. Documentation and insights-only changes do not create releases. Azure Artifact Signing uses GitHub OIDC and the `release` environment; missing signing configuration fails the release instead of shipping unsigned.
+The Release workflow builds, tests, signs, and publishes portable x64 and ARM64 Windows ZIPs and one universal macOS app ZIP when application changes reach `main`. Documentation and insights-only changes do not create releases. All three downloads share one version and are published only after both platforms pass. Missing signing or notarization configuration fails the release instead of shipping unsigned or publishing only one platform.
+
+Windows uses Azure Artifact Signing with GitHub OIDC and the `release` environment. macOS uses a Developer ID Application certificate, hardened runtime, and Apple notarization with an App Store Connect team API key. Both the main app and its helpers retain the Electron and PowerPoint entitlements in `scripts/entitlements.mac.plist`.
 
 Versioning follows [SemanticStart](https://github.com/markrussinovich/SemanticStart): `package.json` sets the major/minor release line and minimum patch. The workflow selects the next patch after the highest existing tag on that line, or uses the package version if the line has no releases. Change the package version to start a new release line. Repeat push events for an already released commit are skipped.
 
@@ -194,7 +204,47 @@ To request an explicit version or rehearse a draft release:
 gh workflow run release.yml -f version=1.2.0 -f draft=true
 ```
 
-Leave `version` blank to select the next patch automatically. Signing and signature/timestamp verification happen before ZIP creation and SHA256 checksums. Release downloads contain the executable and required supporting files, not a standalone executable or installer. Local `npm run package` builds are not signed by this workflow.
+Leave `version` blank to select the next patch automatically. Signing and signature/timestamp verification happen before ZIP creation and SHA256 checksums. The macOS job also verifies both CPU architectures, the stapled notarization ticket, and Gatekeeper acceptance. ZIP creation uses `ditto` to preserve the app bundle, executable permissions, and symbolic links. The publishing job checks all three downloads against their checksums before creating or updating the release. Windows downloads contain the executable and supporting files; the macOS download contains the complete `.app`. Neither is an installer. Local builds are not signed by this workflow.
+
+### One-time Apple signing setup
+
+An Apple Developer Program membership alone is not a signing identity. Create these credentials before running the updated release workflow:
+
+1. In **Keychain Access > Certificate Assistant > Request a Certificate from a Certificate Authority**, create a CSR using **Saved to disk**. As the account holder, open [Certificates, Identifiers & Profiles](https://developer.apple.com/account/resources/certificates/list), create a **Developer ID Application** certificate using that CSR, download the `.cer`, and import it into the same Mac's keychain. Do not choose Apple Development or Mac App Distribution. A Developer ID Installer certificate is not needed for this ZIP distribution.
+2. In Keychain Access **My Certificates**, confirm the Developer ID Application identity expands to show its private key. Export that identity and private key together as a password-protected `.p12`. Keep an encrypted backup outside the repository. Exporting only the `.cer` is insufficient.
+3. In [App Store Connect > Users and Access > Integrations > App Store Connect API](https://appstoreconnect.apple.com/access/integrations/api), request API access if necessary, then create a **Team Key** with **App Manager** access. Record its **Key ID** and **Issuer ID**, and download the `.p8` private key; Apple allows this download only once. This workflow requires a team key, not an individual key.
+4. Find your 10-character **Team ID** in your [Apple Developer account membership details](https://developer.apple.com/account). It must match the Developer ID certificate's team, and the API key must belong to that team.
+5. In this GitHub repository's **Settings > Environments > release**, add the following environment secrets and variable. Restrict deployment branches to `main` and configure reviewers as appropriate.
+
+If the certificate and private key appear in Keychain but `security find-identity -v -p codesigning` does not recognize the identity, check that Apple's [Developer ID G2 intermediate certificate](https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer) is installed. Download it from [Apple PKI](https://www.apple.com/certificateauthority/) and import it into the same keychain. Leave certificate trust settings at **Use System Defaults**; do not work around a missing chain by setting **Always Trust**.
+
+| Kind | Name | Value |
+| --- | --- | --- |
+| Secret | `MACOS_CERTIFICATE_P12` | Base64-encoded contents of the exported `.p12` |
+| Secret | `MACOS_CERTIFICATE_PASSWORD` | Password chosen for that `.p12` export |
+| Secret | `APPLE_API_KEY_P8` | Complete raw `.p8` contents, including PEM headers and newlines; not base64 |
+| Secret | `APPLE_API_KEY_ID` | App Store Connect team key's Key ID |
+| Secret | `APPLE_API_ISSUER` | App Store Connect team's Issuer ID (UUID) |
+| Variable | `APPLE_TEAM_ID` | Developer Team ID matching the certificate |
+
+For example, copy the certificate encoding directly to the clipboard rather than printing it:
+
+```sh
+base64 -i "/path/to/DeveloperID.p12" | pbcopy
+```
+
+Paste it only into the GitHub secret field. Never paste private keys or passwords into issues, chat, logs, or source files. Certificate/key export patterns are ignored by Git as a safeguard, not a substitute for keeping them outside the checkout.
+
+The workflow imports the certificate into electron-builder's temporary keychain and writes the notarization key to a runner-only file with owner-only permissions. electron-builder cleans up its imported keychain, and an `always()` step removes the `.p8`. Signing errors, notarization rejection, missing tickets, or a mismatched Team ID prevent publishing.
+
+Run a **draft** release first and inspect the Actions results before publishing it. To verify the extracted download on a Mac with Xcode command-line tools, from this checkout:
+
+```sh
+APPLE_TEAM_ID=YOURTEAMID \
+node scripts/verify-macos-release.cjs "/Applications/Demo Simulator.app"
+```
+
+This rejects ad-hoc signatures, missing timestamps, non-universal executables, invalid notarization tickets, and Gatekeeper failures. It does not sign or modify the app. Apple setup references: [CSR creation](https://developer.apple.com/help/account/certificates/create-a-certificate-signing-request/), [Developer ID certificates](https://developer.apple.com/help/account/certificates/create-developer-id-certificates/), and [notarization](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow).
 
 ## Build and validation
 
@@ -240,6 +290,8 @@ npx playwright test tests/e2e/regressions.spec.ts --grep "macOS PowerPoint"
 ```
 
 These workflows use isolated app profiles. The native macOS bridge also has unit coverage for grouped/table trigger text, window matching, Automation errors, cancellation, slide-transition consistency, and guarded advancement. Run it with `npx vitest run tests/powerpoint.test.ts tests/powerpoint-macos.test.ts`.
+
+The macOS release job runs the shared packaged regressions. Synthetic secondary-monitor tests are Windows-only because macOS native fullscreen requires a real display/Space; verify multi-monitor playback on a Mac with physical displays. Native PowerPoint tests remain opt-in and are not run on hosted release runners.
 
 Workflows cover document lifecycle and cancellation, old-format migration, drag/reorder, marker move/delete/cancel, keyboard alternatives, responsive layout, frame reference comparisons, silent playback, preview cue stops, focus handling and one-step next-video playback.
 

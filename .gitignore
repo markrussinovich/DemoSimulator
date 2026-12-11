@@ -11,3 +11,8 @@ test-e2e-*/
 .env
 .env.*
 !.env.example
+*.p12
+*.pfx
+*.p8
+*.key
+*.certSigningRequest

@@ -49,6 +49,7 @@ async function importPlaybackVideo(file = path.join(process.cwd(), 'tests', 'e2e
   await expect(page.locator('.preview')).toHaveJSProperty('readyState', 4);
 }
 async function chooseAudienceDisplay() {
+  test.skip(process.platform === 'darwin', 'macOS native fullscreen requires a real display, not a synthetic audience monitor.');
   const id = await app.evaluate(({ screen }) => {
     const displays = screen.getAllDisplays();
     const audience = { ...displays[0], id: -4242, label: 'Test audience display' };
