@@ -1966,8 +1966,6 @@ test('two-video playback advances without restarting and edge hover recovers aft
 });
 for (const fullscreen of [false, true]) {
 test(`presentation edge dwell opens panels after half a second and dismisses without resuming (fullscreen: ${fullscreen})`, async () => {
-  // Hosted macOS runners can stall compositor frames for fullscreen windows, freezing the slide-in transition mid-flight.
-  await page.emulateMedia({ reducedMotion: 'reduce' });
   await importPlaybackVideo();
   await page.getByRole('button', { name: 'Presenter notes', exact: true }).click();
   await page.getByRole('textbox', { name: 'Presenter notes', exact: true }).fill('Default presentation talking points.');
@@ -1979,6 +1977,11 @@ test(`presentation edge dwell opens panels after half a second and dismisses wit
   const drawer = page.getByRole('region', { name: 'Playback controls', exact: true });
   const notes = page.getByRole('complementary', { name: 'Presenter notes', exact: true });
   await expect(stage).toHaveAttribute('data-state', 'ready');
+  if (fullscreen && process.platform === 'darwin') {
+    // macOS replays the real cursor position when a panel changes the cursor; park it inside both edge panels.
+    const { width: screenWidth, height: screenHeight } = await app.evaluate(({ screen }) => screen.getPrimaryDisplay().bounds);
+    execFileSync('osascript', ['-l', 'JavaScript', '-e', `ObjC.import('CoreGraphics'); $.CGWarpMouseCursorPosition({ x: ${screenWidth - 24}, y: ${screenHeight - 28} })`]);
+  }
   await app.evaluate(({ BrowserWindow }) => { BrowserWindow.getAllWindows()[0].focus(); BrowserWindow.getAllWindows()[0].webContents.focus(); });
   await expect.poll(() => page.evaluate(() => document.hasFocus())).toBe(true);
   await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
