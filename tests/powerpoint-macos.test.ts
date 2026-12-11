@@ -138,14 +138,16 @@ describe('native macOS slideshow geometry and text', () => {
     };
     const ppt = { slideShowWindows: [show], documentWindows: [] as { bounds: () => typeof bounds }[], goToNextSlide: vi.fn() };
     const native = { processIdentifier: 42, activateWithOptions: vi.fn(() => true) };
+    const applications = [native];
+    const application = vi.fn(() => ppt);
     const foreground = { processIdentifier: 99 };
     const windows = [nativeWindow(111, -1280, 1280, 800), nativeWindow(222, 0, 1920, 1080)];
-    const array = <T>(items: T[]) => ({ count: items.length, objectAtIndex: (i: number) => items[i] });
+    const array = <T>(items: T[]) => ({ count: String(items.length), objectAtIndex: (i: number) => items[i] });
     const screens = [{ frame: { origin: { x: 0, y: 0 }, size: { width: 1920, height: 1080 } } },
       { frame: { origin: { x: -1280, y: 280 }, size: { width: 1280, height: 800 } } }];
     const dollar = Object.assign((value: string) => ({ dataUsingEncoding: () => ({ bytes: value, length: value.length }) }), {
       NSUTF8StringEncoding: 4, NSApplicationActivateIgnoringOtherApps: 2,
-      NSRunningApplication: { runningApplicationsWithBundleIdentifier: () => array([native]) },
+      NSRunningApplication: { runningApplicationsWithBundleIdentifier: () => array(applications) },
       NSWorkspace: { sharedWorkspace: { frontmostApplication: foreground } },
       NSScreen: { screens: array(screens) },
       CGWindowListCopyWindowInfo: () => windows,
@@ -159,14 +161,24 @@ describe('native macOS slideshow geometry and text', () => {
     });
     vi.mocked(childProcess.execFile).mockImplementation((_file, args, _options, callback) => {
       const result = runInNewContext(`${args![3]}\nrun(argv)`, {
-        argv: args!.slice(-2), $: dollar, Application: () => ppt,
+        argv: args!.slice(-2), $: dollar, Application: application,
         ObjC: { import: () => {}, bindFunction: () => {}, castRefToObject: (value: unknown) => value, deepUnwrap: (value: unknown) => value }
       });
       callback!(null, result, '');
       return {} as childProcess.ChildProcess;
     });
-    return { ppt, native, foreground, show, bounds, windows, nativeWindow };
+    return { ppt, native, foreground, show, bounds, windows, nativeWindow, applications, application };
   }
+  it.each([
+    ['snapshot', snapshot],
+    ['advance', { ...target, advance: 'skipped' }],
+    ['focus', false]
+  ] as const)('handles %s without accessing or launching PowerPoint when it is not running', async (command, expected) => {
+    const { applications, application } = fixture();
+    applications.length = 0;
+    expect(await mac.runMacPowerPoint(command, target)).toEqual(expected);
+    expect(application).not.toHaveBeenCalled();
+  });
   it('finds grouped/table triggers, ignores hidden shapes, and pairs a separate presenter display in native points', async () => {
     fixture();
     const result = await mac.runMacPowerPoint('snapshot');

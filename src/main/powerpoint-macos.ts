@@ -46,7 +46,7 @@ function visibleText(shapes, lines, depth) {
 function run(argv) {
   var command = argv[0], target = JSON.parse(argv[1]);
   var apps = $.NSRunningApplication.runningApplicationsWithBundleIdentifier('com.microsoft.Powerpoint');
-  if (!apps.count) return JSON.stringify(command === 'snapshot' ? { available: true, slides: [], windows: [] } :
+  if (apps.count < 1) return JSON.stringify(command === 'snapshot' ? { available: true, slides: [], windows: [] } :
     command === 'focus' ? false : { key: target.key, slideId: target.slideId, advance: 'skipped' });
   var nativeApp = apps.objectAtIndex(0), pid = nativeApp.processIdentifier;
   var raw = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(17, 0))) || [];
