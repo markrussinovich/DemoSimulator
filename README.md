@@ -28,7 +28,15 @@ If no release is listed, the first signed build has not yet been published.
 2. Download `DemoSimulator-<version>-mac-universal.zip`. The same download runs on **Apple Silicon and Intel Macs**.
 3. Extract the ZIP, drag **Demo Simulator.app** into **Applications**, and open it.
 
-The release app is Developer ID-signed, timestamped, and notarized by Apple, with the notarization ticket attached for offline verification. macOS can still show its normal first-open confirmation and request Automation permission for PowerPoint. Do not disable Gatekeeper or remove quarantine to bypass a failed verification. Older releases may not contain a macOS download; the first requires the Apple signing setup below.
+The release app is Developer ID-signed, timestamped, and notarized by Apple, with the notarization ticket attached for offline verification. macOS can still show its normal first-open confirmation and request Automation permission for PowerPoint. Do not disable Gatekeeper or remove quarantine to bypass a failed verification. macOS downloads are available starting with v1.1.14.
+
+To inspect the signature, run this in Terminal after moving the app to Applications:
+
+```sh
+spctl -a -vv -t exec "/Applications/Demo Simulator.app"
+```
+
+It should report `accepted`, `source=Notarized Developer ID`, and `origin=Developer ID Application: MARK EUGENE RUSSINOVICH (TARB95G26L)`.
 
 ### Run from source
 
@@ -237,7 +245,7 @@ Paste it only into the GitHub secret field. Never paste private keys or password
 
 The workflow imports the certificate into electron-builder's temporary keychain and writes the notarization key to a runner-only file with owner-only permissions. electron-builder cleans up its imported keychain, and an `always()` step removes the `.p8`. Signing errors, notarization rejection, missing tickets, or a mismatched Team ID prevent publishing.
 
-Run a **draft** release first and inspect the Actions results before publishing it. To verify the extracted download on a Mac with Xcode command-line tools, from this checkout:
+Run a **draft** release first and inspect the Actions results before publishing it. A later run for the same version uploads into the existing release and leaves it a draft, so delete the draft (its tag is not created until publication) before running the public release, or publish the verified draft directly. To verify the extracted download on a Mac with Xcode command-line tools, from this checkout:
 
 ```sh
 APPLE_TEAM_ID=YOURTEAMID \
