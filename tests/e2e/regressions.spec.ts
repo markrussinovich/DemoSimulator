@@ -1966,6 +1966,8 @@ test('two-video playback advances without restarting and edge hover recovers aft
 });
 for (const fullscreen of [false, true]) {
 test(`presentation edge dwell opens panels after half a second and dismisses without resuming (fullscreen: ${fullscreen})`, async () => {
+  // Hosted macOS runners can stall compositor frames for fullscreen windows, freezing the slide-in transition mid-flight.
+  await page.emulateMedia({ reducedMotion: 'reduce' });
   await importPlaybackVideo();
   await page.getByRole('button', { name: 'Presenter notes', exact: true }).click();
   await page.getByRole('textbox', { name: 'Presenter notes', exact: true }).fill('Default presentation talking points.');
