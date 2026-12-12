@@ -6,6 +6,8 @@ Live demos can go wrong. Prerecorded videos avoid surprises, but they don't wait
 
 Arrange several videos into one walkthrough and keep the recordings, pause points, and notes together in a portable `.demosim` file. Everything runs locally, with no account, uploads, or internet connection. Playback is silent, leaving the narration to you.
 
+Presenting with PowerPoint? On Windows and macOS, [PowerPoint integration](docs/user-guide.md#play-demos-from-powerpoint) lets you trigger a demo automatically from a slide, play it with your pause points, and return to the slideshow when you're done.
+
 ![Demo Simulator editor with video pause points and presenter notes](docs/screenshot.png)
 
 ## Download
