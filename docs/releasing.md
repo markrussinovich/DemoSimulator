@@ -18,6 +18,29 @@ The [Release workflow](../.github/workflows/release.yml) builds, tests, signs, a
 
 **Drafts.** Inspect the draft's Actions results and downloads before you publish. A later run for the same version uploads into the existing release and leaves it as a draft. So either publish the verified draft, or delete it before running the public release. A draft has no tag until it's published.
 
+## WinGet updates
+
+The [Update WinGet workflow](../.github/workflows/winget.yml) submits new versions of `MarkRussinovich.DemoSimulator` to `microsoft/winget-pkgs`. It runs after release publishing, when a draft is published manually, or on demand:
+
+```sh
+gh workflow run winget.yml -f tag=v1.1.14
+```
+
+One-time setup:
+
+1. Get the first package version merged into `microsoft/winget-pkgs`. Updates use its manifests as their template; setting a token before that first merge will make the WinGet job fail.
+2. Keep a fork at `markrussinovich/winget-pkgs`.
+3. Create a dedicated **classic** GitHub personal access token with `public_repo` and `workflow` scopes. The latter lets the updater sync upstream workflow changes into the fork. The token must belong to the fork's owner.
+4. Add it as the **repository secret** `WINGET_TOKEN` in DemoSimulator. Never put it in a workflow file or commit it. The CLI can prompt for it securely:
+
+   ```sh
+   gh secret set WINGET_TOKEN --repo markrussinovich/DemoSimulator
+   ```
+
+Without the secret, updates are skipped with a notice. Drafts and prereleases are never submitted. The updater selects only the Windows x64 and ARM64 ZIPs, preserving the portable-app packaging from the accepted manifest. Already-published versions are skipped. A failed submission does not remove the GitHub release; fix the problem and rerun **Update WinGet** for that tag.
+
+Submissions create upstream pull requests; they do not bypass WinGet review or guarantee immediate availability. Homebrew submission and automation are deferred.
+
 ## What the pipeline verifies
 
 | Platform | Signing | Checks before publishing |

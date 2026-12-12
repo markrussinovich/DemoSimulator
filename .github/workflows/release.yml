@@ -356,3 +356,11 @@ jobs:
           else
             gh release create "${args[@]}" artifacts/upload/*
           fi
+
+  winget:
+    needs: [release, publish]
+    uses: ./.github/workflows/winget.yml
+    with:
+      tag: ${{ needs.release.outputs.tag }}
+    secrets:
+      WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}

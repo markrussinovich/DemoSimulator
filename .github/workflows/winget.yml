@@ -1,0 +1,82 @@
+name: Update WinGet
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: Published release tag
+        required: true
+        type: string
+    secrets:
+      WINGET_TOKEN:
+        required: false
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Published release tag (for example v1.1.14)"
+        required: true
+        type: string
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: winget-${{ inputs.tag || github.event.release.tag_name }}
+  cancel-in-progress: false
+
+jobs:
+  submit:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check release and WinGet prerequisites
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ inputs.tag || github.event.release.tag_name }}
+          HAS_WINGET_TOKEN: ${{ secrets.WINGET_TOKEN != '' }}
+        run: |
+          if [ "$HAS_WINGET_TOKEN" != "true" ]; then
+            echo "::notice::Set the WINGET_TOKEN repository secret to enable WinGet updates."
+            exit 0
+          fi
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::notice::Only stable vMAJOR.MINOR.PATCH releases are submitted to WinGet."
+            exit 0
+          fi
+          release=$(gh release view "$RELEASE_TAG" --json isDraft,isPrerelease,assets)
+          if ! jq -e '.isDraft == false and .isPrerelease == false' <<< "$release" > /dev/null; then
+            echo "::notice::Draft and prerelease builds are not submitted to WinGet."
+            exit 0
+          fi
+          version="${RELEASE_TAG#v}"
+          jq -e --arg version "$version" '
+            [.assets[] | select(
+              .name == ("DemoSimulator-" + $version + "-win-x64.zip") or
+              .name == ("DemoSimulator-" + $version + "-win-arm64.zip")
+            )] | length == 2
+          ' <<< "$release" > /dev/null
+          versions=$(gh api repos/microsoft/winget-pkgs/contents/manifests/m/MarkRussinovich/DemoSimulator)
+          if jq -e --arg version "$version" 'any(.[]; .name == $version)' <<< "$versions" > /dev/null; then
+            echo "::notice::This version is already present in WinGet."
+            exit 0
+          fi
+          existing=$(gh pr list --repo microsoft/winget-pkgs --state open \
+            --search '"MarkRussinovich.DemoSimulator" in:title' --json title,url \
+            --jq ".[] | select(.title | endswith(\" $version\")) | .url")
+          if [ -n "$existing" ]; then
+            echo "::notice::WinGet submission already exists: $existing"
+            exit 0
+          fi
+          echo "submit=true" >> "$GITHUB_OUTPUT"
+
+      - name: Submit WinGet update
+        if: steps.check.outputs.submit == 'true'
+        uses: vedantmgoyal9/winget-releaser@b7370d4d152efdce803a26cc6ca9eee58cb2ad54 # v2
+        with:
+          identifier: MarkRussinovich.DemoSimulator
+          release-tag: ${{ inputs.tag || github.event.release.tag_name }}
+          installers-regex: '^DemoSimulator-[0-9]+\.[0-9]+\.[0-9]+-win-(x64|arm64)\.zip$'
+          token: ${{ secrets.WINGET_TOKEN }}
