@@ -1,3 +1,5 @@
+[Home](../README.md) · [User guide](user-guide.md) · **Building and testing** · [Signed releases](releasing.md)
+
 # Building and testing
 
 Prerequisites: Windows or macOS, Git, and Node.js 22.12 or later. PowerPoint integration needs the desktop version of Microsoft PowerPoint. Installing dependencies needs internet access; the built app runs offline.
@@ -98,3 +100,7 @@ The renderer is sandboxed with context isolation and no Node integration; a narr
 ## Dependency overrides
 
 Overrides in `package.json` keep the packaging toolchain on patched releases of `cross-spawn`, `tar`, `glob`, and `minimatch`. The local `scripts/temp-cleanup` package replaces `rimraf` for the legacy installer's `temp` dependency with Node's `fs.rm`, covering only literal-path cleanup. Keep its root dependency and the `$rimraf` override together. After changing dependencies, run `npm ci`, `npm audit`, the tests, and packaging. Remove an override only once upstream packages no longer need it.
+
+---
+
+[Home](../README.md) · [User guide](user-guide.md) · **Building and testing** · [Signed releases](releasing.md)

@@ -1,3 +1,5 @@
+[Home](../README.md) · **User guide** · [Building and testing](building.md) · [Signed releases](releasing.md)
+
 # User guide
 
 - [Projects](#projects)
@@ -109,3 +111,7 @@ With Presenter View on a separate monitor, the video fills the slideshow monitor
 - Playback can briefly overshoot a pause point before snapping back; this is not a frame-exact editor.
 - Demo Simulator doesn't record, trim, transcode, or remove a cursor captured in a recording. Dismiss on-screen dialogs and turn off cursor capture before recording, and check each clip before importing it.
 - Rehearse on the presentation machine, including monitor placement and app switching.
+
+---
+
+[Home](../README.md) · **User guide** · [Building and testing](building.md) · [Signed releases](releasing.md)

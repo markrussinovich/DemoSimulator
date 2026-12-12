@@ -1,3 +1,5 @@
+[Home](../README.md) · [User guide](user-guide.md) · [Building and testing](building.md) · **Signed releases**
+
 # Signed releases
 
 The [Release workflow](../.github/workflows/release.yml) builds, tests, signs, and publishes three downloads under one version: portable Windows x64 and ARM64 ZIPs and a universal macOS app ZIP. None of them is an installer. The workflow publishes only after both platforms pass. If signing or notarization configuration is missing, the release fails rather than shipping unsigned builds or only one platform.
@@ -105,3 +107,7 @@ Apple references:
 - [CSR creation](https://developer.apple.com/help/account/certificates/create-a-certificate-signing-request/)
 - [Developer ID certificates](https://developer.apple.com/help/account/certificates/create-developer-id-certificates/)
 - [Notarization](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)
+
+---
+
+[Home](../README.md) · [User guide](user-guide.md) · [Building and testing](building.md) · **Signed releases**
