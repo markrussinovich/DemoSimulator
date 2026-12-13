@@ -42,6 +42,7 @@ Start with cursor-free recordings: Demo Simulator can't remove a cursor captured
 - [User guide](docs/user-guide.md): editing, presenting, presenter screens, and PowerPoint integration
 - [Building and testing](docs/building.md): running from source, packaging, and the test suites
 - [Signed releases](docs/releasing.md): the release workflow and Windows/Apple signing setup
+- [Privacy policy](PRIVACY.md): local data access, storage, retention, deletion, and PowerPoint integration
 
 ## Development insights
 
