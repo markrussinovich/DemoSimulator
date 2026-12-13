@@ -60,6 +60,15 @@ export type Project = z.infer<typeof projectSchema>;
 export type Catalog = z.infer<typeof catalogSchema>;
 export type Workspace = { path: string; catalog: Catalog; recovery?: string; filePath?: string; projectId?: string };
 export type ImportedMedia = { media: string; url: string; name: string };
+export const playbackOptionsSchema = z.object({
+  fullscreen: z.boolean().default(true),
+  startPaused: z.boolean().default(true),
+  pauseIndicatorEnabled: z.boolean().default(true),
+  pauseIndicatorOnAnyPause: z.boolean().default(false),
+  powerPointFade: z.boolean().default(false),
+  powerPointDelaySeconds: z.number().finite().min(0).max(60).default(0)
+}).strict();
+export type PlaybackOptions = z.infer<typeof playbackOptionsSchema>;
 export const playbackResultSchema = z.object({
   index: z.number().int().min(0).max(9999),
   state: z.enum(['loading', 'seeking', 'ready', 'playing', 'manually-paused', 'cue-paused', 'focus-paused', 'item-ended', 'playlist-ended', 'error'])
@@ -77,12 +86,17 @@ export const presentationCommandSchema = z.discriminatedUnion('kind', [
 ]);
 export type PresentationCommand = z.infer<typeof presentationCommandSchema>;
 export type PresentationDisplay = { id: number; label: string; width: number; height: number };
-export type PresentationSession = { id: string; displayId: number; videos: Video[]; focused: boolean; local?: boolean; returnOnEnd?: boolean; pauseIndicatorEnabled?: boolean };
+export type PresentationSession = {
+  id: string; displayId: number; videos: Video[]; focused: boolean; local?: boolean; returnOnEnd?: boolean;
+  pauseIndicatorEnabled?: boolean; pauseIndicatorOnAnyPause?: boolean; startPaused?: boolean; transitionImage?: string;
+};
 export type PresentationStopped = { id: string; result?: PlaybackResult; reason?: string };
 export type PowerPointPlayback = { workspace: Workspace; session: PresentationSession | null; error?: string };
 export type PowerPointLaunch = { projectId: string; videoId: string };
 export type PowerPointTriggerState = { projectId: string | null; slideshow: boolean; error?: string };
 export interface DemoAPI {
+  getOptions(): Promise<PlaybackOptions | null>;
+  saveOptions(options: PlaybackOptions): Promise<PlaybackOptions>;
   powerPointAvailable: boolean;
   onPowerPointFocusError(listener: (message: string) => void): () => void;
   startPowerPointDemo(projectId: string, videoId: string, fullscreen: boolean, pauseIndicatorEnabled: boolean): Promise<PowerPointPlayback | null>;
@@ -107,6 +121,8 @@ export interface DemoAPI {
   onPresentationDisplays(listener: (displays: PresentationDisplay[]) => void): () => void;
   startPresentation(displayId: number, videos: Video[]): Promise<PresentationSession>;
   currentPresentation(): Promise<PresentationSession | null>;
+  preparePresentation(id: string): void;
+  onPresentationReveal(listener: () => void): () => void;
   presentationState(id: string): Promise<PresentationState | null>;
   presentationCommand(id: string, command: PresentationCommand): Promise<void>;
   publishPresentationState(state: PresentationState): void;

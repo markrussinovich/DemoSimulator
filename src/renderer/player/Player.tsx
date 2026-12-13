@@ -7,8 +7,10 @@ type PanelKind = 'timeline' | 'notes';
 type Panel = { kind: PanelKind; hover: boolean };
 type PointerPosition = { x: number; y: number; buttons: number };
 
-export function Player({ projects, exit, audienceId, initialFocus = true, pauseIndicatorEnabled = true, returnOnEnd = false, controlsEnabled = !audienceId }: {
+export function Player({ projects, exit, audienceId, initialFocus = true, pauseIndicatorEnabled = true, pauseIndicatorOnAnyPause = false,
+  startPaused = true, transitionImage, transitionFinished, returnOnEnd = false, controlsEnabled = !audienceId }: {
   projects: Video[]; exit: (result: PlaybackResult) => void; audienceId?: string; initialFocus?: boolean; pauseIndicatorEnabled?: boolean; returnOnEnd?: boolean; controlsEnabled?: boolean;
+  pauseIndicatorOnAnyPause?: boolean; startPaused?: boolean; transitionImage?: string; transitionFinished?: () => void;
 }) {
   const focused = useRef(initialFocus);
   const stage = useRef<HTMLDivElement>(null);
@@ -17,6 +19,11 @@ export function Player({ projects, exit, audienceId, initialFocus = true, pauseI
   const controller = useRef<PlaybackController | null>(null);
   const [, render] = useState(0);
   const [cover, setCover] = useState('');
+  const [snapshotReady, setSnapshotReady] = useState(!transitionImage);
+  const [revealed, setRevealed] = useState(!audienceId);
+  const [transitionDone, setTransitionDone] = useState(!transitionImage);
+  const prepared = useRef(false);
+  const started = useRef(false);
   const [restart, setRestart] = useState(0);
   const [panel, setPanel] = useState<Panel | null>(null);
   const visiblePanel = useRef<Panel | null>(null);
@@ -74,6 +81,19 @@ export function Player({ projects, exit, audienceId, initialFocus = true, pauseI
     pointer.current = { x: event.clientX, y: event.clientY, buttons: event.buttons };
     updatePointer(pointer.current);
   };
+  useEffect(() => audienceId ? window.demo.onPresentationReveal(() => {
+    setRevealed(true);
+    if (!transitionImage) {
+      started.current = true;
+      if (!startPaused && controller.current?.state === 'ready') controller.current.resume();
+    }
+  }) : undefined, [audienceId, startPaused, transitionImage]);
+  useEffect(() => {
+    if (!revealed || transitionDone) return;
+    const timer = setTimeout(() => { setTransitionDone(true); transitionFinished?.(); },
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 250);
+    return () => clearTimeout(timer);
+  }, [revealed, transitionDone, transitionFinished]);
   useEffect(() => {
     const element = video.current!;
     const publish = () => {
@@ -116,8 +136,10 @@ export function Player({ projects, exit, audienceId, initialFocus = true, pauseI
       if (event.code === 'Space' && visiblePanel.current && !(event.target instanceof HTMLElement && event.target.closest('.error-panel'))) {
         event.preventDefault(); if (!visiblePanel.current.hover) showPanel(null); c.resume(); return;
       }
+      if (event.code === 'ArrowRight' && (event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey ||
+        (event.target instanceof HTMLElement && event.target.closest('input, textarea, select, [contenteditable="true"]')))) return;
       if (event.target instanceof HTMLElement && event.target.closest('button')) return;
-      if (event.code === 'Space' || event.code === 'Enter') {
+      if (event.code === 'Space' || event.code === 'Enter' || event.code === 'ArrowRight') {
         event.preventDefault(); clearHover();
         if (visiblePanel.current) { if (!visiblePanel.current.hover) showPanel(null); c.resume(); }
         else void c.input(event.code === 'Space' ? 'space' : 'enter');
@@ -160,6 +182,17 @@ export function Player({ projects, exit, audienceId, initialFocus = true, pauseI
     };
   }, [projects, exit, restart, showPanel, clearHover, updatePointer, audienceId, returnOnEnd, controlsEnabled]);
   const current = controller.current;
+  useEffect(() => {
+    if (!current) return;
+    if (current.state === 'ready' && audienceId && snapshotReady && !prepared.current) {
+      prepared.current = true;
+      window.demo.preparePresentation(audienceId);
+    }
+    if (revealed && transitionDone && !started.current && !['loading', 'seeking'].includes(current.state)) {
+      started.current = true;
+      if (!startPaused && current.state === 'ready') current.resume();
+    }
+  });
   const project = projects[current?.index ?? 0];
   const position = current?.video.currentTime ?? 0;
   const progress = project.duration > 0 ? position / project.duration * 100 : 0;
@@ -170,6 +203,7 @@ export function Player({ projects, exit, audienceId, initialFocus = true, pauseI
   const unavailable = !current || ['loading', 'error'].includes(current.state);
   const playLabel = current?.state === 'item-ended' ? 'Next video' : 'Play';
   const cuePaused = current?.state === 'cue-paused';
+  const anyPaused = ['ready', 'manually-paused', 'cue-paused', 'focus-paused'].includes(current?.state ?? '');
   const videoEnded = ['item-ended', 'playlist-ended'].includes(current?.state ?? '');
   return <div ref={stage} className="stage" role="group" aria-label={`Video playback: ${current?.state?.replaceAll('-', ' ') ?? 'loading'}`}
     data-testid="stage" data-state={current?.state ?? 'loading'} data-index={current?.index ?? 0} data-overshoot={current?.lastOvershoot ?? 0}
@@ -184,7 +218,10 @@ export function Player({ projects, exit, audienceId, initialFocus = true, pauseI
       if (event.button === 0) { showPanel(null); void controller.current?.input('click'); }
     }} muted disablePictureInPicture />
     {cover && <img className="cover" src={cover} alt="" />}
-    {controlsEnabled && pauseIndicatorEnabled && (cuePaused || videoEnded) && <span className={`playback-indicator${videoEnded ? ' ended' : ''}`} aria-hidden="true" />}
+    {!transitionDone && transitionImage && <img className={`slide-transition${revealed ? ' fading' : ''}`} src={transitionImage} alt=""
+      onLoad={() => setSnapshotReady(true)} onError={() => { setSnapshotReady(true); setTransitionDone(true); transitionFinished?.(); }} />}
+    {controlsEnabled && pauseIndicatorEnabled && (cuePaused || videoEnded || (pauseIndicatorOnAnyPause && anyPaused)) &&
+      <span className={`playback-indicator${videoEnded ? ' ended' : ''}`} aria-hidden="true" />}
     {controlsEnabled && <section ref={controlsPanel} className={`playback-controls${controlsOpen ? ' open' : ''}`} aria-label="Playback controls" aria-hidden={!controlsOpen} inert={!controlsOpen}>
       <div className="playback-seekbar">
         <div className="timeline-rail" /><div className="timeline-fill" style={{ width: `${progress}%` }} />
@@ -206,7 +243,7 @@ export function Player({ projects, exit, audienceId, initialFocus = true, pauseI
             d={current?.state === 'item-ended' ? 'M12 1h3v14h-3zM1 1l10 7-10 7z' : 'm2 1 12 7-12 7z'} /></svg>
         </button>
         <output aria-label="Playback time">{formatTime(position)} / {formatTime(project.duration)}</output>
-        <small>Ctrl+Space: toggle / Space: play</small>
+        <small>Ctrl+Space: toggle / Space or Right Arrow: play</small>
       </div>
     </section>}
     {controlsEnabled && <aside ref={notesPanel} className={`playback-notes${notesOpen ? ' open' : ''}`} style={{ width: notesWidth }}
@@ -217,7 +254,7 @@ export function Player({ projects, exit, audienceId, initialFocus = true, pauseI
       <div className="playback-notes-actions">
         <button className="primary" disabled={unavailable || current?.state === 'playlist-ended'} onClick={resume}>
           {current?.state === 'item-ended' ? 'Next video' : 'Play'}</button>
-        <small>Space: resume</small>
+        <small>Space or Right Arrow: resume</small>
       </div>
     </aside>}
     {controlsEnabled && controller.current?.state === 'error' && <div className="error-panel" role="alert">

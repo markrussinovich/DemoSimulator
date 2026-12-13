@@ -138,7 +138,10 @@ export function slideDemo(texts: string[], videos: NamedVideo[]) {
 
 export class PowerPointSlideTrigger {
   private previous?: Map<string, number>;
-  update(snapshot: PowerPointSlideSnapshot, videos: NamedVideo[]) {
+  private pending?: { launch: PowerPointSlideTarget & { videoId: string }; due: number };
+  update(snapshot: PowerPointSlideSnapshot, videos: NamedVideo[], delay = 0, now = Date.now()) {
+    const pending = this.pending;
+    this.pending = undefined;
     if (!snapshot.available) return null;
     const previous = this.previous;
     this.previous = new Map(snapshot.slides.map(slide => [slide.key, slide.slideId]));
@@ -149,8 +152,16 @@ export class PowerPointSlideTrigger {
         const videoId = slideDemo(slide.texts, videos);
         return videoId ? [{ videoId, key: slide.key, slideId: slide.slideId }] : [];
       });
-    if (matches.length > 1) throw new Error('Multiple PowerPoint slideshows requested a demo. Use one slideshow at a time.');
-    return matches[0] ?? null;
+    const pendingVisible = pending && snapshot.slides.some(slide => slide.key === pending.launch.key &&
+      slide.slideId === pending.launch.slideId && slideDemo(slide.texts, videos) === pending.launch.videoId);
+    if (matches.length > 1 || (pendingVisible && matches.some(match => match.key !== pending.launch.key || match.slideId !== pending.launch.slideId))) {
+      throw new Error('Multiple PowerPoint slideshows requested a demo. Use one slideshow at a time.');
+    }
+    const next = matches[0] ? { launch: matches[0], due: now + delay } : pending;
+    if (!next || !snapshot.slides.some(slide => slide.key === next.launch.key && slide.slideId === next.launch.slideId &&
+      slideDemo(slide.texts, videos) === next.launch.videoId)) return null;
+    if (now < next.due) { this.pending = next; return null; }
+    return next.launch;
   }
 }
 

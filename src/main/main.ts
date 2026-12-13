@@ -4,10 +4,11 @@ import { promises as fs, createReadStream, type Stats } from 'node:fs';
 import { Readable } from 'node:stream';
 import { randomUUID, createHash } from 'node:crypto';
 import { Store } from './store';
+import { captureSlide } from './transition';
 import { focusPowerPoint, powerPointWindows,
   PowerPointSlideTrigger, watchPowerPointSlides, type PowerPointWindow, type PowerPointSlideTarget, type PowerPointSlideSnapshot } from './powerpoint';
-import { catalogSchema, playbackResultSchema, presentationCommandSchema, presentationStateSchema, videoSchema,
-  type Catalog, type PlaybackResult, type PresentationSession, type PresentationState, type Workspace, type PowerPointTriggerState } from '../shared/model';
+import { catalogSchema, playbackOptionsSchema, playbackResultSchema, presentationCommandSchema, presentationStateSchema, videoSchema,
+  type Catalog, type PlaybackOptions, type PlaybackResult, type PresentationSession, type PresentationState, type Workspace, type PowerPointTriggerState } from '../shared/model';
 
 // Keep fullscreen controls above video instead of using a separate Windows video overlay.
 if (process.platform === 'win32') app.commandLine.appendSwitch('disable_direct_composition_video_overlays', '1');
@@ -28,10 +29,13 @@ let selectedProjectId: string | undefined;
 let restoring: Promise<void> = Promise.resolve();
 let busy = false;
 let cancellation: AbortController | undefined;
+let options: PlaybackOptions | undefined;
+const currentOptions = () => options ?? playbackOptionsSchema.parse({});
 let presentation: {
   session: PresentationSession; window: BrowserWindow; source: Store; media: Map<string, string>;
   state?: PresentationState; stop?: Promise<void>; finishStop?: () => void; timeout?: ReturnType<typeof setTimeout>;
-  autoStart?: boolean; readyToShow?: boolean; powerPointReturn?: PowerPointWindow; returnFocus?: boolean; powerPointSlide?: PowerPointSlideTarget;
+  autoStart?: boolean; prepared?: boolean; revealed?: boolean; transitionImage?: string;
+  readyToShow?: boolean; powerPointReturn?: PowerPointWindow; returnFocus?: boolean; powerPointSlide?: PowerPointSlideTarget;
 } | undefined;
 let focusTimer: ReturnType<typeof setTimeout> | undefined;
 let powerPointFocus: AbortController | undefined;
@@ -69,15 +73,16 @@ function presentationDisplays() {
 }
 function autoStartPresentation() {
   const current = presentation;
-  if (!current?.autoStart || current.state?.state !== 'ready' || !current.readyToShow) return;
-  if (!current.window.isVisible()) {
+  if (!current?.prepared || current.revealed || current.state?.state !== 'ready' || !current.readyToShow) return;
+  if (current.autoStart && !current.window.isVisible()) {
     if (process.platform === 'darwin') app.focus({ steal: true });
     current.window.show(); current.window.focus();
   }
-  if (current.autoStart && applicationFocused()) {
+  if (!current.revealed && (!current.autoStart || applicationFocused())) {
+    current.revealed = true;
     current.autoStart = false;
     sendFocus();
-    current.window.webContents.send('presentation:command', { kind: 'input', input: 'space' });
+    current.window.webContents.send('presentation:reveal');
   }
 }
 function restorePowerPointFocus(returnWindow: PowerPointWindow) {
@@ -181,7 +186,14 @@ async function openProjectFile(file: string, signal: AbortSignal) {
   return (await activate(await loadProjectFile(file, signal), file, fileVersion(stat)))!;
 }
 
-async function startPresentation(displayId: number, value: unknown, powerPointReturn?: PowerPointWindow, autoStart = false, localFullscreen?: boolean, pauseIndicatorEnabled = true, powerPointSlide?: PowerPointSlideTarget) {
+function windowedBounds(display: Electron.Display) {
+  const normal = window.getNormalBounds();
+  return screen.getDisplayMatching(normal).id === display.id ? normal : {
+    x: display.workArea.x, y: display.workArea.y,
+    width: Math.min(normal.width, display.workArea.width), height: Math.min(normal.height, display.workArea.height)
+  };
+}
+async function startPresentation(displayId: number, value: unknown, powerPointReturn?: PowerPointWindow, autoStart = false, localFullscreen?: boolean, pauseIndicatorEnabled = true, powerPointSlide?: PowerPointSlideTarget, transitionImage?: string) {
   if (presentation) throw new Error('Stop the current presentation before starting another.');
   powerPointFocus?.abort();
   const display = screen.getAllDisplays().find(display => display.id === displayId);
@@ -190,14 +202,13 @@ async function startPresentation(displayId: number, value: unknown, powerPointRe
     throw new Error('Choose a connected monitor other than the presenter monitor.');
   const videos = videoSchema.array().min(1).max(10000).parse(value);
   const source = requiredStore();
+  const trigger = powerPointTrigger;
   const media = new Map(await Promise.all([...new Set(videos.map(video => video.media))].map(async media => [media, await source.mediaPath(media)] as const)));
+  if (powerPointSlide && (trigger !== powerPointTrigger || !trigger?.slides.some(slide =>
+    slide.key === powerPointSlide.key && slide.slideId === powerPointSlide.slideId))) return null;
   // Loading a hidden renderer behind fullscreen PowerPoint can stall for seconds.
   if (process.platform === 'darwin' && autoStart) app.focus({ steal: true });
-  const normal = window.getNormalBounds();
-  const windowed = screen.getDisplayMatching(normal).id === display.id ? normal : {
-    x: display.workArea.x, y: display.workArea.y,
-    width: Math.min(normal.width, display.workArea.width), height: Math.min(normal.height, display.workArea.height)
-  };
+  const windowed = windowedBounds(display);
   const audience = new BrowserWindow({
     ...(local && !localFullscreen ? windowed : display.bounds),
     show: false, frame: false, fullscreen: process.platform !== 'darwin' && autoStart && (localFullscreen ?? true),
@@ -210,8 +221,11 @@ async function startPresentation(displayId: number, value: unknown, powerPointRe
   audience.setMenu(null);
   audience.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   audience.webContents.on('will-navigate', event => event.preventDefault());
-  const session: PresentationSession = { id: randomUUID(), displayId, videos, focused: applicationFocused(), local, returnOnEnd: autoStart, pauseIndicatorEnabled };
-  presentation = { session, window: audience, source, media, autoStart, powerPointReturn, returnFocus: true, powerPointSlide };
+  const session: PresentationSession = {
+    id: randomUUID(), displayId, videos, focused: applicationFocused(), local, returnOnEnd: autoStart, pauseIndicatorEnabled,
+    startPaused: currentOptions().startPaused, pauseIndicatorOnAnyPause: currentOptions().pauseIndicatorOnAnyPause
+  };
+  presentation = { session, window: audience, source, media, autoStart, powerPointReturn, returnFocus: true, powerPointSlide, transitionImage };
   audience.once('ready-to-show', () => {
     if (presentation?.window !== audience) return;
     presentation.readyToShow = true; autoStartPresentation();
@@ -290,6 +304,8 @@ async function createWindow() {
   await window.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
 }
 if (locked) app.whenReady().then(async () => {
+  try { options = playbackOptionsSchema.parse(JSON.parse(await fs.readFile(path.join(app.getPath('userData'), 'options.json'), 'utf8'))); }
+  catch { /* Missing or invalid preferences use the defaults. */ }
   if (process.platform === 'darwin') {
     app.setActivationPolicy('regular');
     Menu.setApplicationMenu(Menu.buildFromTemplate([
@@ -431,6 +447,17 @@ if (locked) app.whenReady().then(async () => {
   const requireSpeaker = (sender: Electron.WebContents) => {
     if (sender !== window.webContents) throw new Error('This operation is available only in the presenter window.');
   };
+  ipcMain.handle('options:get', event => { requireSpeaker(event.sender); return options ?? null; });
+  ipcMain.handle('options:save', async (event, value) => {
+    requireSpeaker(event.sender);
+    const next = playbackOptionsSchema.parse(value);
+    const file = path.join(app.getPath('userData'), 'options.json'), temp = `${file}.${randomUUID()}.tmp`;
+    await fs.mkdir(app.getPath('userData'), { recursive: true });
+    try { await fs.writeFile(temp, JSON.stringify(next), { flag: 'wx' }); await fs.rename(temp, file); }
+    finally { await fs.rm(temp, { force: true }); }
+    options = next;
+    return next;
+  });
   ipcMain.handle('powerpoint:trigger-state', event => {
     requireSpeaker(event.sender); slideListenerReady = true; return triggerState;
   });
@@ -453,14 +480,17 @@ if (locked) app.whenReady().then(async () => {
     const observer = watchPowerPointSlides(snapshot => {
       if (powerPointTrigger?.observer !== observer) return;
       powerPointTrigger.windows = snapshot.windows;
-      powerPointTrigger.slides = snapshot.slides;
+      powerPointTrigger.slides = snapshot.available ? snapshot.slides : [];
+      if (powerPointTrigger.launch && !powerPointTrigger.slides.some(slide =>
+        slide.key === powerPointTrigger!.launch!.key && slide.slideId === powerPointTrigger!.launch!.slideId))
+        powerPointTrigger.launch = undefined;
       const slideshow = snapshot.available && snapshot.slides.length > 0;
       if (triggerState.slideshow !== slideshow) publishTriggerState({ projectId: id, slideshow });
       const catalog = requiredStore().snapshot().catalog;
       const project = catalog.projects.find(project => project.id === id);
       const videos = project?.videos.map(id => catalog.videos.find(video => video.id === id)!) ?? [];
       try {
-        const launch = gate.update(snapshot, videos);
+        const launch = gate.update(snapshot, videos, currentOptions().powerPointDelaySeconds * 1000);
         if (!launch || busy || presentation || !slideListenerReady) return;
         powerPointTrigger.launch = launch;
         window.webContents.send('powerpoint:slide-launch', { projectId: id, videoId: launch.videoId });
@@ -498,11 +528,18 @@ if (locked) app.whenReady().then(async () => {
     const workspace = reuse ? snapshot()! : (await activate(next, file, fileVersion(stat)))!;
     const videos = [workspace.catalog.videos.find(video => video.id === videoId)!];
     const slide = powerPointTrigger?.launch?.videoId === videoId ? powerPointTrigger.launch : undefined;
+    if (!slide) return null;
+    const trigger = powerPointTrigger;
+    const transitionImage = currentOptions().powerPointFade && powerPointWindows(trigger?.windows ?? [])
+      ? await captureSlide(output.audience, output.local && !fullscreen ? windowedBounds(output.audience) : output.audience.bounds)
+      : undefined;
+    if (powerPointTrigger !== trigger || !powerPointTrigger?.slides.some(current => current.key === slide.key && current.slideId === slide.slideId))
+      return null;
     if (powerPointTrigger) powerPointTrigger.launch = undefined;
     if (output.local) {
       signal.throwIfAborted();
-      const session = await startPresentation(output.audience.id, videos, output.returnWindow, true, fullscreen, pauseIndicatorEnabled, slide);
-      return { workspace, session };
+      const session = await startPresentation(output.audience.id, videos, output.returnWindow, true, fullscreen, pauseIndicatorEnabled, slide, transitionImage);
+      return session ? { workspace, session } : null;
     }
     const old = window.isMinimized() ? window.getNormalBounds() : window.getBounds();
     const width = Math.min(old.width, area!.width), height = Math.min(old.height, area!.height);
@@ -512,8 +549,8 @@ if (locked) app.whenReady().then(async () => {
     try {
       signal.throwIfAborted();
       const session = await startPresentation(output.audience.id, videos,
-        output.returnWindow, true, undefined, pauseIndicatorEnabled, slide);
-      return { workspace, session };
+        output.returnWindow, true, undefined, pauseIndicatorEnabled, slide, transitionImage);
+      return session ? { workspace, session } : null;
     } catch (error) { return { workspace, session: null, error: String(error) }; }
   }));
   ipcMain.handle('presentation:displays', event => { requireSpeaker(event.sender); return presentationDisplays(); });
@@ -523,7 +560,13 @@ if (locked) app.whenReady().then(async () => {
   }));
   ipcMain.handle('presentation:current', event => {
     if (event.sender !== presentation?.window.webContents) return null;
-    return { ...presentation.session, focused: applicationFocused() };
+    return { ...presentation.session, focused: applicationFocused(), transitionImage: presentation.transitionImage };
+  });
+  ipcMain.on('presentation:prepared', (event, id) => {
+    if (event.sender !== presentation?.window.webContents || id !== presentation.session.id) return;
+    presentation.prepared = true;
+    presentation.transitionImage = undefined;
+    autoStartPresentation();
   });
   ipcMain.handle('presentation:state', (event, id) => {
     requireSpeaker(event.sender);

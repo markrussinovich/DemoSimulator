@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent } from 'react';
-import { mediaUrl, type Catalog, type PlaybackResult, type PresentationDisplay, type PresentationSession, type Video, type Workspace,
+import { mediaUrl, playbackOptionsSchema, type Catalog, type PlaybackOptions, type PlaybackResult, type PresentationDisplay, type PresentationSession, type Video, type Workspace,
   type PowerPointLaunch, type PowerPointTriggerState } from '../shared/model';
 import { Player } from './player/Player';
 import { usePresentation } from './player/usePresentation';
 import { selectionAfterPlayback } from './player/controller';
 import { Timeline, formatTime } from './editor/Timeline';
+import { Options } from './Options';
 
 async function probe(url: string): Promise<{ duration: number; width: number; height: number }> {
   const video = document.createElement('video');
@@ -44,10 +45,13 @@ export function App() {
   const [busy, setBusy] = useState(true);
   const [showProgress, setShowProgress] = useState(true);
   const [session, setSession] = useState<Video[] | null>(null);
-  const [fullscreen, setFullscreen] = useState(true);
-  const [pauseIndicatorEnabled, setPauseIndicatorEnabled] = useState(() => {
-    try { return localStorage.getItem('pause-end-indicator') !== 'false'; } catch { return true; }
+  const [options, setOptions] = useState<PlaybackOptions>(() => {
+    const defaults = playbackOptionsSchema.parse({});
+    try { defaults.pauseIndicatorEnabled = localStorage.getItem('pause-end-indicator') !== 'false'; } catch { /* Use defaults. */ }
+    return defaults;
   });
+  const [optionsOpen, setOptionsOpen] = useState(false);
+  const { fullscreen, pauseIndicatorEnabled } = options;
   const [displays, setDisplays] = useState<PresentationDisplay[]>([]);
   const [displayId, setDisplayId] = useState<number | null>(null);
   const [presentation, setPresentation] = useState<PresentationSession | null>(null);
@@ -130,9 +134,6 @@ export function App() {
     try { localStorage.setItem('presenter-notes-width', String(notesWidth)); } catch { return; }
   }, [notesWidth]);
   useEffect(() => {
-    try { localStorage.setItem('pause-end-indicator', String(pauseIndicatorEnabled)); } catch { return; }
-  }, [pauseIndicatorEnabled]);
-  useEffect(() => {
     if (!notesOpen || !previewLayout.current) return;
     const observer = new ResizeObserver(([entry]) => {
       setNotesWidth(width => Math.max(220, Math.min(width, Math.floor(entry.contentRect.width - 172))));
@@ -153,7 +154,11 @@ export function App() {
     setCueId(''); setTime(0); setError(value?.recovery ?? ''); setPreviewPlaying(false);
   };
   useEffect(() => {
-    void window.demo.currentProject().then(value => { if (value) install(value); }).catch(error => setError(String(error)))
+    void Promise.all([window.demo.currentProject(), window.demo.getOptions()]).then(async ([value, saved]) => {
+      if (value) install(value);
+      setOptions(saved ?? options);
+      if (!saved) await window.demo.saveOptions(options);
+    }).catch(error => setError(String(error)))
       .finally(() => setBusy(false));
     const unsubscribeSlide = window.demo.onPowerPointSlideLaunch(setPowerPointLaunch);
     const unsubscribeTrigger = window.demo.onPowerPointTriggerState(state => {
@@ -342,7 +347,7 @@ export function App() {
     }
   });
   useEffect(() => {
-    if (!powerPointLaunch || busy) return;
+    if (!powerPointLaunch || busy || optionsOpen) return;
     setPowerPointLaunch(null);
     void run(async () => {
       if (!discard()) return;
@@ -363,17 +368,18 @@ export function App() {
       setDisplayId(result.session.local ? null : result.session.displayId);
       setNotesOpen(true);
     }, false);
-  }, [powerPointLaunch, busy]);
+  }, [powerPointLaunch, busy, optionsOpen]);
   useEffect(() => {
     const key = (event: globalThis.KeyboardEvent) => {
-      if (session || busy || !(event.ctrlKey || event.metaKey)) return;
+      if (session || busy || optionsOpen || !(event.ctrlKey || event.metaKey)) return;
       if (event.key.toLowerCase() === 's') { event.preventDefault(); void run(async () => { await save(event.shiftKey); }); }
       if (event.key.toLowerCase() === 'o') { event.preventDefault(); void openProject(); }
       if (event.key.toLowerCase() === 'n') { event.preventDefault(); void newProject(); }
     };
     window.addEventListener('keydown', key); return () => window.removeEventListener('keydown', key);
   });
-  if (session) return <Player projects={session} exit={exit} pauseIndicatorEnabled={pauseIndicatorEnabled} />;
+  if (session) return <Player projects={session} exit={exit} pauseIndicatorEnabled={pauseIndicatorEnabled}
+    pauseIndicatorOnAnyPause={options.pauseIndicatorOnAnyPause} startPaused={options.startPaused} />;
   return <div className="app-shell" onPointerDownCapture={event => {
     if (!(event.target as HTMLElement).closest('.pause-marker, .cue-inspector, .presenter-notes, .notes-toggle, .notes-resizer, .preview-resizer')) {
       setCueId('');
@@ -389,9 +395,18 @@ export function App() {
         <button className="primary" disabled={busy || !project || !dirty} onClick={() => void run(async () => { await save(); })} title="Ctrl+S">Save</button>
         <button disabled={busy || !project} onClick={() => void run(async () => { await save(true); })} title="Ctrl+Shift+S">Save as...</button>
         <button className="danger delete-project" disabled={busy || !project} onClick={() => void deleteProject()}>Delete project</button>
-        <button aria-label="Help" aria-expanded={help} onClick={() => setHelp(!help)}>?</button>
+        <button className="icon-button" aria-label="Options" title="Options" aria-haspopup="dialog" aria-expanded={optionsOpen}
+          disabled={busy || !!presentation} onClick={() => setOptionsOpen(true)}>
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" aria-hidden="true">
+            <path d="m9 2-.6 3.1-2 .9-2.8-1-2 3.5L4 10.6v2.8l-2.4 2.1 2 3.5 2.8-1 2 .9L9 22h6l.6-3.1 2-.9 2.8 1 2-3.5-2.4-2.1v-2.8l2.4-2.1-2-3.5-2.8 1-2-.9L15 2Z" />
+            <circle cx="12" cy="12" r="3" />
+          </svg>
+        </button>
+        <button className="icon-button" aria-label="Help" title="Help" aria-expanded={help} onClick={() => setHelp(!help)}>?</button>
       </nav>
     </header>
+    {optionsOpen && <Options initial={options} close={() => setOptionsOpen(false)}
+      save={async value => { setOptions(await window.demo.saveOptions(value)); }} />}
     {(error || (busy && showProgress) || progress) && <div className="notifications">
       {error && <div className="notice error" role="alert"><span>{error}</span><button onClick={() => setError('')}>Dismiss</button></div>}
       {((busy && showProgress) || progress) && <div className="notice" role="status"><span>{progress || 'Loading...'}</span><button onClick={() => void window.demo.cancelOperation()}>Cancel</button></div>}
@@ -402,15 +417,18 @@ export function App() {
           onChange={event => setCatalog(current => ({ ...current, projects: current.projects.map(p => p.id === projectId ? { ...p, name: event.target.value } : p) }))} /></label>
         {presentation ? <button className="primary" disabled={live.stopping} onClick={live.stop}>Stop presenting</button> :
           <button className="primary" disabled={busy || !ordered.length} onClick={() => void play(ordered, 0)}>Play project</button>}
-        <label className="fullscreen-option">Fullscreen<input aria-label="Fullscreen presentation" type="checkbox" checked={displayId !== null || fullscreen} disabled={busy || displayId !== null} onChange={event => setFullscreen(event.target.checked)} /></label>
         <span className={`save-status${dirty ? ' unsaved' : ''}`} title={document?.filePath ?? 'Choose a project file with Save'}>{dirty ? 'Unsaved changes' : 'Saved'}{document?.filePath ? ` - ${document.filePath.split(/[\\/]/).pop()}` : ' - choose a file with Save'}</span>
       </div>
-      <div className="presentation-output"><label>Presentation display <select aria-label="Presentation display" value={displayId ?? ''} disabled={busy || !!presentation}
+      <div className="presentation-output">
+        <label>Presentation display <select aria-label="Presentation display" value={displayId ?? ''} disabled={busy || !!presentation}
         onChange={event => setDisplayId(event.target.value === '' ? null : Number(event.target.value))}>
         <option value="">This window</option>{displays.map(display => <option key={display.id} value={display.id}>{display.label} ({display.width} x {display.height})</option>)}
       </select></label>
-        {window.demo.powerPointAvailable && <button disabled={busy || (!powerPointTrigger.projectId && (!ordered.length || !!presentation))}
-          title="Listen for visible Demo: video name text in PowerPoint. Demo Simulator must already be running."
+        {window.demo.powerPointAvailable && <button className="slide-listener" aria-pressed={!!powerPointTrigger.projectId}
+          aria-describedby="slide-listener-status" disabled={busy || (!powerPointTrigger.projectId && (!ordered.length || !!presentation))}
+          title={powerPointTrigger.projectId
+            ? `${powerPointTrigger.slideshow ? 'Listening for Demo: video name.' : 'Armed; waiting for PowerPoint slideshow.'} Click to disarm.`
+            : 'Click to arm the slide listener for visible Demo: video name text in PowerPoint. Demo Simulator must already be running.'}
           onClick={() => void run(async () => {
             if (powerPointTrigger.projectId) { await window.demo.disarmPowerPointTrigger(); return; }
             if (!project || (dirty && !await save())) return;
@@ -418,12 +436,10 @@ export function App() {
             setDocument(value); setCatalog(value.catalog); setSaved(JSON.stringify(value.catalog));
             const count = value.catalog.projects.find(item => item.id === project.id)?.videos.length ?? 0;
             setSelectedIndex(index => Math.max(0, Math.min(index, count - 1)));
-          }, false)}>{powerPointTrigger.projectId ? 'Disarm slide listener' : 'Arm slide listener'}</button>}
-        {powerPointTrigger.projectId && <span role="status">{powerPointTrigger.slideshow
-          ? 'Listening for Demo: video name' : 'Slide listener armed; waiting for PowerPoint slideshow'}</span>}
-        <label className="fullscreen-option" title="Single-screen playback: orange at pause points, red at video end.">Pause/end indicator<input
-          aria-label="Pause/end indicator" type="checkbox" checked={displayId === null && pauseIndicatorEnabled} disabled={busy || displayId !== null}
-          onChange={event => setPauseIndicatorEnabled(event.target.checked)} /></label>
+          }, false)}>Slide listener</button>}
+        <span id="slide-listener-status" className="sr-only" role="status">{powerPointTrigger.projectId
+          ? powerPointTrigger.slideshow ? 'Listening for Demo: video name' : 'Slide listener armed; waiting for PowerPoint slideshow'
+          : 'Slide listener is not armed'}</span>
         {displayId !== null && <span>Audience: fullscreen video only. Main player controls playback.</span>}</div>
       {catalog.projects.length > 1 && <div className="legacy-projects"><label>Recovered project <select aria-label="Recovered project" value={projectId} disabled={editingDisabled} onChange={event => {
         preview.current?.pause(); setProjectId(event.target.value); setSelectedIndex(0);
@@ -587,9 +603,9 @@ export function App() {
       <p>Marker keyboard: Left/Right moves 33 ms; Shift moves 1 second; Delete removes it. Escape cancels a marker drag. Frame stepping is approximate.</p>
       <p>Play/Pause or clicking the preview controls editor playback, including authored pauses. Reset stops and returns to the beginning. Arrowheads step approximately one frame. Click outside a marker or its inspector to clear the selection.</p>
       <p>Presenter notes opens the notes editor beside the video. Drag its left divider to resize; the width is remembered across runs. Notes follow the latest pause reached by the playhead, or Video default before the first pause. Choose a notes entry to seek to it; type to customize a pause, or check Use video default to reset it. Notes are saved in the project file and hidden by default during presentation.</p>
-      <p>Play project starts with the first video paused. Space pauses/resumes; Enter or click resumes. At the end, Space or Enter starts the next video; clicking advances to its first frame and pauses without the indicator. Click again, Space, or Enter starts it. The final video stays on its last frame. Switching away pauses. Escape returns to the editor.</p>
-      <p>Pause/end indicator is enabled by default for single-screen playback: an orange triangle fills the bottom-right corner at authored pause points, and turns red at video end. It disappears on resume and is not shown for manual or focus-loss pauses. Clear its checkbox to disable it; your choice is remembered across runs. Audience monitors never show the indicator.</p>
-      <p>Choose another Presentation display for audience-only fullscreen video. The main player, timeline, Reset, Play/Pause, frame steps, pause selector, and Presenter notes control and follow the audience directly; there is no separate playback interface. Drag the handle below the video to resize. Notes are read-only and authoring is disabled until you stop. Use an extended desktop, not mirrored displays. Space controls the audience when not editing text; Stop presenting or Escape closes the audience window. Stopping after a video ends selects the next video in the editor, or stays on the final video.</p>
+      <p>Play project starts with the first video paused by default; change Start demos paused in Options for automatic playback. Space pauses/resumes; Right Arrow, Enter, or click resumes. At the end, Space, Right Arrow, or Enter starts the next video; clicking advances to its first frame, paused. The final video stays on its last frame. Switching away pauses. Escape returns to the editor.</p>
+      <p>Pause/end indicator is enabled by default for single-screen playback: an orange triangle fills the bottom-right corner at authored pause points, and turns red at video end. In Options, enable Show indicator on every pause for the initial frame, manual pauses, and focus-loss pauses, or clear Pause/end indicator to disable it. Audience monitors never show the indicator.</p>
+      <p>Choose another Presentation display for audience-only fullscreen video. The main player, timeline, Reset, Play/Pause, frame steps, pause selector, and Presenter notes control and follow the audience directly; there is no separate playback interface. Drag the handle below the video to resize. Notes are read-only and authoring is disabled until you stop. Use an extended desktop, not mirrored displays. Space, Right Arrow, and Enter control the audience outside text fields and other controls; Stop presenting or Escape closes the audience window. Stopping after a video ends selects the next video in the editor, or stays on the final video.</p>
       <p>Ctrl+Space pauses and slides open playback controls. Scrub the timeline, choose a pause, go to the previous pause, or return to the start. Play or Space resumes and hides the controls. Ctrl+Space closes them without resuming.</p>
       <p>During presentation, hold the mouse at the bottom edge for half a second to open the timeline, or at the right edge to show the matching notes. Either pauses playback. Hover-opened panels hide when the pointer moves away, without resuming. Play or Space resumes and hides them. Opened notes are visible on the presentation screen.</p>
       <p className="muted">Use cursor-free recordings. Recorded-cursor removal is not included.</p>

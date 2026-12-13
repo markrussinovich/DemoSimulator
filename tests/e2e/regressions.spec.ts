@@ -5,7 +5,7 @@ import { randomUUID, createHash } from 'node:crypto';
 import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { Store } from '../../src/main/store';
-import type { Video } from '../../src/shared/model';
+import type { PlaybackOptions, Video } from '../../src/shared/model';
 
 let app: ElectronApplication, page: Page, root: string;
 async function launchApp(extraArgs: string[] = []) {
@@ -62,8 +62,7 @@ async function chooseAudienceDisplay() {
     return audience.id;
   });
   await page.getByLabel('Presentation display', { exact: true }).selectOption(String(id));
-  await expect(page.getByLabel('Fullscreen presentation', { exact: true })).toBeChecked();
-  await expect(page.getByLabel('Fullscreen presentation', { exact: true })).toBeDisabled();
+  await expect(page.getByLabel('Fullscreen presentation', { exact: true })).toHaveCount(0);
 }
 async function startAudience(button = 'Play project') {
   const opened = app.waitForEvent('window');
@@ -84,6 +83,21 @@ async function focusSpeaker() {
     return speaker.isFocused();
   })).toBe(true);
   await expect.poll(() => page.evaluate(() => document.hasFocus())).toBe(true);
+}
+async function configureOptions(options: Partial<PlaybackOptions>) {
+  await page.getByRole('button', { name: 'Options', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Options', exact: true });
+  for (const [key, label] of [
+    ['fullscreen', 'Fullscreen presentation'], ['startPaused', 'Start demos paused'],
+    ['pauseIndicatorEnabled', 'Pause/end indicator'], ['pauseIndicatorOnAnyPause', 'Show indicator on every pause'],
+    ['powerPointFade', 'Fade from slide into demo']
+  ] as const) {
+    if (options[key] !== undefined) await dialog.getByLabel(label, { exact: true }).setChecked(options[key]!);
+  }
+  if (options.powerPointDelaySeconds !== undefined)
+    await dialog.getByLabel('Launch delay (seconds)', { exact: true }).fill(String(options.powerPointDelaySeconds));
+  await dialog.getByRole('button', { name: 'Save options', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
 }
 test('MOV imports, seeks, round-trips through a project, and plays', async () => {
   const file = process.env.DEMOSIM_MOV_FILE;
@@ -124,7 +138,7 @@ test('MOV imports, seeks, round-trips through a project, and plays', async () =>
   await preview.evaluate((video: HTMLVideoElement) => video.play());
   await expect.poll(() => preview.evaluate((video: HTMLVideoElement) => video.currentTime)).toBeGreaterThan(.1);
   await preview.evaluate((video: HTMLVideoElement) => video.pause());
-  await page.getByLabel('Fullscreen presentation', { exact: true }).uncheck();
+  await configureOptions({ fullscreen: false });
   await page.getByRole('button', { name: 'Play this video', exact: true }).click();
   const stage = page.getByTestId('stage');
   await expect(stage).toHaveAttribute('data-state', 'ready');
@@ -181,9 +195,10 @@ for (const mode of ['window', 'speaker']) test(`macOS PowerPoint ${mode} show en
   { encoding: 'utf8', timeout: 10000 }).trim();
   try {
     await importPlaybackVideo(media);
+    await configureOptions({ startPaused: false });
     await saveTo(path.join(root, 'Native PowerPoint.demosim'));
-    await page.getByRole('button', { name: 'Arm slide listener', exact: true }).click();
-    await expect(page.getByText('Listening for Demo: video name', { exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Slide listener', pressed: false, exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Slide listener', pressed: true, exact: true })).toHaveAttribute('title', /Listening for Demo:/);
     const enteredAt = Date.now();
     let createdAfter = 0;
     const opened = app.waitForEvent('window', { timeout: 3000 }).then(audience => { createdAfter = Date.now() - enteredAt; return audience; });
@@ -238,7 +253,8 @@ for (const mode of ['window', 'speaker']) test(`macOS PowerPoint ${mode} show en
     if (deck) await fs.rm(deckCopy, { force: true });
   }
 });
-async function mockPowerPoint(detected = true, presenter = false) {
+async function mockPowerPoint(detected = true, presenter = false, autoplay = true) {
+  if (autoplay) await configureOptions({ startPaused: false });
   await app.evaluate(({ screen, dialog }, { detected, presenter }) => {
     const original = screen.getAllDisplays()[0];
     const speaker = { ...original, id: -5252, label: 'Presenter monitor' };
@@ -298,24 +314,325 @@ async function sendSlide(slideId: number, texts: string[]) {
     childProcess.slideObserver.stdout.write(JSON.stringify({ ...snapshot, windows: childProcess.powerPointWindows ?? [] }) + '\n');
   }, { available: true, slides: [{ key: 'a'.repeat(64), slideId, texts }] });
 }
+for (const width of [900, 1280]) test(`slide listener changes color without moving controls at ${width}px`, async () => {
+  test.skip(process.platform !== 'win32');
+  await importPlaybackVideo();
+  await saveTo(path.join(root, 'Stable controls.demosim'));
+  await mockSlideObserver();
+  await app.evaluate(({ BrowserWindow }, width) => BrowserWindow.getAllWindows()[0].setContentSize(width, 600), width);
+  await expect.poll(() => page.evaluate(() => innerWidth)).toBe(width);
+  await expect(page.getByLabel('Fullscreen presentation', { exact: true })).toHaveCount(0);
+  await expect(page.getByLabel('Pause/end indicator', { exact: true })).toHaveCount(0);
+  const listener = page.getByRole('button', { name: 'Slide listener', exact: true });
+  const geometry = () => page.evaluate(() => Array.from(document.querySelectorAll(
+    '.app-header, .project-bar, .presentation-output, .editor-layout, button'
+  )).map(element => {
+    const { x, y, width, height } = element.getBoundingClientRect();
+    return { x, y, width, height };
+  }));
+  for (const theme of ['light', 'dark']) {
+    await page.evaluate(theme => document.documentElement.setAttribute('data-theme', theme), theme);
+    await page.mouse.move(2, 2);
+    const before = await geometry(), color = await listener.evaluate(element => getComputedStyle(element).backgroundColor);
+    await listener.click();
+    await expect(listener).toHaveAttribute('aria-pressed', 'true');
+    await expect(listener).toBeEnabled();
+    await page.mouse.move(2, 2);
+    expect(await listener.evaluate(element => getComputedStyle(element).backgroundColor)).not.toBe(color);
+    expect(await geometry()).toEqual(before);
+    await sendSlide(1, []);
+    await expect(listener).toHaveAttribute('title', /Listening for Demo:/);
+    expect(await geometry()).toEqual(before);
+    await listener.click();
+    await expect(listener).toHaveAttribute('aria-pressed', 'false');
+    await expect(listener).toBeEnabled();
+    await page.mouse.move(2, 2);
+    await expect(listener).toHaveCSS('background-color', color);
+    expect(await geometry()).toEqual(before);
+  }
+});
+test('options cancel without changes, validate delays, and persist across launches', async () => {
+  const gear = page.getByRole('button', { name: 'Options', exact: true }), help = page.getByRole('button', { name: 'Help', exact: true });
+  const gearBounds = (await gear.boundingBox())!, helpBounds = (await help.boundingBox())!;
+  expect({ width: gearBounds.width, height: gearBounds.height }).toEqual({ width: helpBounds.width, height: helpBounds.height });
+  expect(gearBounds.width).toBe(gearBounds.height);
+  await expect(gear.locator('svg')).toBeVisible();
+  const open = async () => {
+    await page.getByRole('button', { name: 'Options', exact: true }).click();
+    return page.getByRole('dialog', { name: 'Options', exact: true });
+  };
+  let dialog = await open();
+  const theme = await page.evaluate(() => document.documentElement.getAttribute('data-theme') ?? 'light');
+  for (const value of ['light', 'dark']) {
+    await page.evaluate(value => document.documentElement.setAttribute('data-theme', value), value);
+    expect(await dialog.evaluate(element => parseFloat(getComputedStyle(element).borderTopWidth))).toBeGreaterThan(1);
+    await expect(dialog).toHaveCSS('border-top-color', await gear.evaluate(element => getComputedStyle(element).color));
+    expect(await dialog.evaluate(element => getComputedStyle(element).boxShadow)).not.toBe('none');
+  }
+  await page.evaluate(theme => document.documentElement.setAttribute('data-theme', theme), theme);
+  await expect(dialog.getByLabel('Start demos paused', { exact: true })).toBeChecked();
+  await dialog.getByLabel('Start demos paused', { exact: true }).uncheck();
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  dialog = await open();
+  await expect(dialog.getByLabel('Start demos paused', { exact: true })).toBeChecked();
+  await dialog.getByLabel('Launch delay (seconds)', { exact: true }).fill('-1');
+  await dialog.getByRole('button', { name: 'Save options', exact: true }).click();
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press('Escape');
+  await configureOptions({ fullscreen: false, startPaused: false, pauseIndicatorOnAnyPause: true, powerPointFade: true, powerPointDelaySeconds: 1.2 });
+  await app.close();
+  await launchApp();
+  dialog = await open();
+  await expect(dialog.getByLabel('Fullscreen presentation', { exact: true })).not.toBeChecked();
+  await expect(dialog.getByLabel('Start demos paused', { exact: true })).not.toBeChecked();
+  await expect(dialog.getByLabel('Show indicator on every pause', { exact: true })).toBeChecked();
+  await expect(dialog.getByLabel('Fade from slide into demo', { exact: true })).toBeChecked();
+  await expect(dialog.getByLabel('Launch delay (seconds)', { exact: true })).toHaveValue('1.2');
+  await dialog.getByLabel('Pause/end indicator', { exact: true }).uncheck();
+  await expect(dialog.getByLabel('Show indicator on every pause', { exact: true })).toBeDisabled();
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+});
+test('options migrate the existing local pause-indicator preference', async () => {
+  await page.evaluate(() => localStorage.setItem('pause-end-indicator', 'false'));
+  await app.close();
+  await fs.rm(path.join(root, 'profile', 'options.json'));
+  await launchApp();
+  await page.getByRole('button', { name: 'Options', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Options', exact: true });
+  await expect(dialog.getByLabel('Pause/end indicator', { exact: true })).not.toBeChecked();
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  expect(JSON.parse(await fs.readFile(path.join(root, 'profile', 'options.json'), 'utf8')).pauseIndicatorEnabled).toBe(false);
+});
+test('every-pause indicator includes the initial frame, manual pause, and focus loss', async () => {
+  await importPlaybackVideo();
+  await configureOptions({ fullscreen: false, pauseIndicatorOnAnyPause: true });
+  await page.getByRole('button', { name: 'Play this video', exact: true }).click();
+  const stage = page.getByTestId('stage'), indicator = stage.locator('.playback-indicator');
+  await expect(stage).toHaveAttribute('data-state', 'ready');
+  await expect(indicator).toHaveCSS('background-color', 'rgb(255, 165, 0)');
+  await stage.locator('video').evaluate((video: HTMLVideoElement) => { video.playbackRate = .1; });
+  await focusSpeaker();
+  await page.keyboard.press('Space');
+  await expect(stage).toHaveAttribute('data-state', 'playing');
+  await expect(indicator).toHaveCount(0);
+  await page.keyboard.press('Space');
+  await expect(stage).toHaveAttribute('data-state', 'manually-paused');
+  await expect(indicator).toBeVisible();
+  await page.keyboard.press('Space');
+  await expect(stage).toHaveAttribute('data-state', 'playing');
+  await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+  await expect(stage).toHaveAttribute('data-state', 'focus-paused');
+  await expect(indicator).toBeVisible();
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await page.keyboard.press('Escape');
+});
+for (const external of [false, true]) test(`Right Arrow resumes paused playback without stealing slider keys (${external ? 'audience' : 'local'})`, async () => {
+  await importPlaybackVideo();
+  await page.locator('.preview').evaluate((video: HTMLVideoElement) => new Promise<void>(resolve => {
+    video.addEventListener('seeked', () => resolve(), { once: true }); video.currentTime = 1;
+  }));
+  await page.getByRole('button', { name: 'Add pause point', exact: true }).click();
+  await configureOptions({ fullscreen: false });
+  let playback = page;
+  if (external) {
+    await chooseAudienceDisplay();
+    playback = await startAudience('Play this video');
+  } else {
+    await page.getByRole('button', { name: 'Play this video', exact: true }).click();
+    await expect(page.getByTestId('stage')).toHaveAttribute('data-state', 'ready');
+    await focusSpeaker();
+  }
+  const stage = playback.getByTestId('stage'), video = stage.locator('video');
+  await video.evaluate((video: HTMLVideoElement) => { video.playbackRate = .1; });
+  await page.evaluate(() => (document.activeElement as HTMLElement)?.blur());
+  await page.keyboard.press('ArrowRight');
+  await expect(stage).toHaveAttribute('data-state', 'playing');
+  await page.keyboard.press('ArrowRight');
+  await expect(stage).toHaveAttribute('data-state', 'playing');
+  await page.keyboard.press('Space');
+  await expect(stage).toHaveAttribute('data-state', 'manually-paused');
+  await page.keyboard.press('ArrowRight');
+  await expect(stage).toHaveAttribute('data-state', 'playing');
+  await video.evaluate((video: HTMLVideoElement) => { video.currentTime = 1.1; });
+  await expect(stage).toHaveAttribute('data-state', 'cue-paused');
+  await playback.keyboard.press('ArrowRight');
+  await expect(stage).toHaveAttribute('data-state', 'playing');
+  if (external) {
+    await page.locator('.editor-panel[data-presentation]').getByRole('button', { name: 'Pause playback', exact: true }).click();
+    await expect(stage).toHaveAttribute('data-state', 'manually-paused');
+    const slider = page.getByRole('slider', { name: 'Video position', exact: true });
+    const before = Number(await slider.getAttribute('aria-valuenow'));
+    await slider.press('ArrowRight');
+    await expect.poll(async () => Number(await slider.getAttribute('aria-valuenow'))).toBeGreaterThan(before);
+    await expect(stage).toHaveAttribute('data-state', 'manually-paused');
+    await page.getByRole('button', { name: 'Stop presenting', exact: true }).click();
+  } else {
+    await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+    await expect(stage).toHaveAttribute('data-state', 'focus-paused');
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await page.keyboard.press('ArrowRight');
+    await expect(stage).toHaveAttribute('data-state', 'playing');
+    await page.keyboard.press('Control+Space');
+    await expect(stage).toHaveAttribute('data-state', 'manually-paused');
+    const slider = page.getByRole('slider', { name: 'Playback position', exact: true });
+    await page.evaluate(() => window.addEventListener('keydown', event => {
+      document.documentElement.dataset.arrowPrevented = String(event.defaultPrevented);
+    }, { once: true }));
+    await slider.press('ArrowRight');
+    await expect(page.locator('html')).toHaveAttribute('data-arrow-prevented', 'false');
+    await expect(video).toHaveJSProperty('paused', true);
+    await expect(stage).toHaveAttribute('data-state', 'manually-paused');
+    await page.keyboard.press('Escape');
+  }
+});
+for (const external of [false, true]) test(`autoplay option starts a manually launched demo on ${external ? 'an audience display' : 'the local display'}`, async () => {
+  await importPlaybackVideo();
+  await configureOptions({ startPaused: false, fullscreen: false, pauseIndicatorOnAnyPause: true });
+  if (external) await chooseAudienceDisplay();
+  await focusSpeaker();
+  const opened = external ? app.waitForEvent('window') : undefined;
+  await page.getByRole('button', { name: 'Play this video', exact: true }).click();
+  const playback = opened ? await opened : page;
+  await expect(playback.getByTestId('stage')).toHaveAttribute('data-state', 'playing');
+  await expect(playback.locator('.playback-indicator')).toHaveCount(0);
+  if (external) {
+    await expect(playback.locator('button, input, textarea, aside')).toHaveCount(0);
+    await page.locator('.editor-panel[data-presentation]').getByRole('button', { name: 'Pause playback', exact: true }).click();
+    await expect(playback.getByTestId('stage')).toHaveAttribute('data-state', 'manually-paused');
+    await expect(playback.locator('.playback-indicator')).toHaveCount(0);
+    await page.getByRole('button', { name: 'Stop presenting', exact: true }).click();
+    await expect.poll(() => playback.isClosed()).toBe(true);
+  } else await playback.keyboard.press('Escape');
+});
+test('PowerPoint delay cancels on leaving or disarming and launches a stable slide paused by default', async () => {
+  test.skip(process.platform !== 'win32');
+  await importPlaybackVideo();
+  await configureOptions({ powerPointDelaySeconds: .2, pauseIndicatorOnAnyPause: true });
+  await saveTo(path.join(root, 'Delayed.demosim'));
+  await mockPowerPoint(true, false, false);
+  await mockSlideObserver();
+  const arm = () => page.getByRole('button', { name: 'Slide listener', pressed: false, exact: true }).click();
+  await arm();
+  await expect(page.getByRole('button', { name: 'Slide listener', pressed: true, exact: true })).toBeEnabled();
+  await sendSlide(1, []);
+  await sendSlide(2, ['Demo: playback']);
+  await sendSlide(3, []);
+  await new Promise(resolve => setTimeout(resolve, 250));
+  await sendSlide(3, []);
+  expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)).toBe(1);
+  await sendSlide(2, ['Demo: playback']);
+  await page.getByRole('button', { name: 'Slide listener', pressed: true, exact: true }).click();
+  await arm();
+  await expect(page.getByRole('button', { name: 'Slide listener', pressed: true, exact: true })).toBeEnabled();
+  await sendSlide(2, ['Demo: playback']);
+  await sendSlide(3, []);
+  expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)).toBe(1);
+  await sendSlide(2, ['Demo: playback']);
+  const opened = app.waitForEvent('window');
+  await new Promise(resolve => setTimeout(resolve, 250));
+  await sendSlide(2, ['Demo: playback']);
+  const audience = await opened, stage = audience.getByTestId('stage');
+  await expect(stage).toHaveAttribute('data-state', 'ready');
+  await expect(stage.locator('.playback-indicator')).toBeVisible();
+  expect(await audience.evaluate(async () => (await window.demo.currentPresentation())!.startPaused)).toBe(true);
+  await expect.poll(() => app.evaluate(({ BrowserWindow }) =>
+    BrowserWindow.getAllWindows().find(window => window.webContents.getURL().includes('audience=1'))!.isVisible())).toBe(true);
+  await audience.waitForTimeout(300);
+  await expect(stage.locator('video')).toHaveJSProperty('currentTime', 0);
+  await audience.keyboard.press('Space');
+  await expect(stage).toHaveAttribute('data-state', 'playing');
+  await audience.keyboard.press('Escape');
+  await expect.poll(() => audience.isClosed()).toBe(true);
+});
+for (const mode of ['paused', 'autoplay', 'unavailable']) test(`PowerPoint slide snapshot fade: ${mode}`, async () => {
+  test.skip(process.platform !== 'win32');
+  await importPlaybackVideo();
+  await configureOptions({ powerPointFade: true, startPaused: mode !== 'autoplay' });
+  await saveTo(path.join(root, 'Fade.demosim'));
+  await mockPowerPoint(true, false, false);
+  await mockSlideObserver();
+  await app.evaluate(({ desktopCapturer, nativeImage, BrowserWindow }, mode) => {
+    const state = process.getBuiltinModule('node:child_process')!;
+    desktopCapturer.getSources = async () => {
+      state.captureBeforeHide = BrowserWindow.getAllWindows().every(window => window.isVisible());
+      if (mode === 'unavailable') throw new Error('Screen capture unavailable');
+      return [{ display_id: '-4242', thumbnail: nativeImage.createFromBitmap(Buffer.alloc(8 * 8 * 4, 255), { width: 8, height: 8 }) }] as never;
+    };
+  }, mode);
+  await app.context().addInitScript(() => {
+    document.addEventListener('animationstart', event => {
+      if (!(event.target instanceof HTMLImageElement) || !event.target.classList.contains('slide-transition')) return;
+      const video = document.querySelector('video')!;
+      document.documentElement.dataset.fadeStart = JSON.stringify({
+        state: document.querySelector<HTMLElement>('.stage')!.dataset.state,
+        paused: video.paused, time: video.currentTime, imageWidth: event.target.naturalWidth
+      });
+    });
+  });
+  await page.getByRole('button', { name: 'Slide listener', pressed: false, exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Slide listener', pressed: true, exact: true })).toBeEnabled();
+  await sendSlide(1, []);
+  const opened = app.waitForEvent('window');
+  await sendSlide(2, ['Demo: playback']);
+  const audience = await opened, stage = audience.getByTestId('stage');
+  if (mode !== 'unavailable') {
+    await expect.poll(() => audience.evaluate(() => document.documentElement.dataset.fadeStart)).toBe(
+      JSON.stringify({ state: 'ready', paused: true, time: 0, imageWidth: 8 }));
+  }
+  await expect(stage).toHaveAttribute('data-state', mode === 'autoplay' ? 'playing' : 'ready');
+  await expect(audience.locator('.slide-transition')).toHaveCount(0);
+  expect(await app.evaluate(() => process.getBuiltinModule('node:child_process')!.captureBeforeHide)).toBe(true);
+  expect(await audience.evaluate(async () => (await window.demo.currentPresentation())!.transitionImage)).toBeUndefined();
+  if (mode === 'autoplay')
+    await expect.poll(() => stage.locator('video').evaluate((video: HTMLVideoElement) => video.currentTime)).toBeGreaterThan(.1);
+  else {
+    await audience.waitForTimeout(300);
+    await expect(stage.locator('video')).toHaveJSProperty('currentTime', 0);
+    if (mode === 'unavailable') expect(await audience.evaluate(() => document.documentElement.dataset.fadeStart)).toBeUndefined();
+  }
+  await audience.keyboard.press('Escape');
+  await expect.poll(() => audience.isClosed()).toBe(true);
+});
+test('PowerPoint cancels a stale launch while awaiting its slide snapshot', async () => {
+  test.skip(process.platform !== 'win32');
+  await importPlaybackVideo();
+  await configureOptions({ powerPointFade: true });
+  await saveTo(path.join(root, 'Stale snapshot.demosim'));
+  await mockPowerPoint(true, false, false);
+  await mockSlideObserver();
+  await app.evaluate(({ desktopCapturer }) => {
+    desktopCapturer.getSources = () => new Promise(resolve => {
+      process.getBuiltinModule('node:child_process')!.finishCapture = resolve;
+    });
+  });
+  await page.getByRole('button', { name: 'Slide listener', pressed: false, exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Slide listener', pressed: true, exact: true })).toBeEnabled();
+  await sendSlide(1, []);
+  await sendSlide(2, ['Demo: playback']);
+  await expect.poll(() => app.evaluate(() => !!process.getBuiltinModule('node:child_process')!.finishCapture)).toBe(true);
+  await sendSlide(3, []);
+  await app.evaluate(() => process.getBuiltinModule('node:child_process')!.finishCapture([]));
+  await expect(page.getByRole('button', { name: 'Options', exact: true })).toBeEnabled();
+  expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)).toBe(1);
+});
 test('PowerPoint slide listener respects cancelled saves, disarms on project change, and has no monitor advisory', async () => {
   test.skip(process.platform !== 'win32');
   await importPlaybackVideo();
   await expect(page.getByRole('button', { name: 'Copy PowerPoint link', exact: true })).toHaveCount(0);
   await mockSlideObserver();
   await app.evaluate(({ dialog }) => { dialog.showSaveDialog = async () => ({ canceled: true }); });
-  await page.getByRole('button', { name: 'Arm slide listener', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Arm slide listener', exact: true })).toBeEnabled();
+  await page.getByRole('button', { name: 'Slide listener', pressed: false, exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Slide listener', pressed: false, exact: true })).toBeEnabled();
   expect(await app.evaluate(() => !!process.getBuiltinModule('node:child_process')!.slideObserver)).toBe(false);
   await saveTo(path.join(root, 'Armed.demosim'));
-  await page.getByRole('button', { name: 'Arm slide listener', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Disarm slide listener', exact: true })).toBeEnabled();
+  await page.getByRole('button', { name: 'Slide listener', pressed: false, exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Slide listener', pressed: true, exact: true })).toBeEnabled();
   await expect(page.getByText('Choose another monitor for private presenter controls.', { exact: true })).toHaveCount(0);
   const armed = (await page.evaluate(() => window.demo.currentProject()))!;
   await expect(page.evaluate(({ projectId, videoId }) => window.demo.startPowerPointDemo(projectId, videoId, false, true),
     { projectId: armed.projectId!, videoId: randomUUID() })).rejects.toThrow('not in this project');
   await page.getByRole('button', { name: 'New project', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Arm slide listener', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Slide listener', pressed: false, exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'New project', exact: true })).toBeEnabled();
   expect(await app.evaluate(() => process.getBuiltinModule('node:child_process')!.slideObserverStopped)).toBe(true);
   await expect(page.evaluate(({ projectId, videoId }) => window.demo.startPowerPointDemo(projectId, videoId, false, true),
@@ -337,10 +654,10 @@ test('PowerPoint slide listener disarms when selecting another recovered project
   await page.getByRole('button', { name: 'Open a previous-version workspace...', exact: true }).click();
   await saveTo(path.join(root, 'Recovered.demosim'));
   await mockSlideObserver();
-  await page.getByRole('button', { name: 'Arm slide listener', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Disarm slide listener', exact: true })).toBeEnabled();
+  await page.getByRole('button', { name: 'Slide listener', pressed: false, exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Slide listener', pressed: true, exact: true })).toBeEnabled();
   await page.getByLabel('Recovered project', { exact: true }).selectOption(projects[1].id);
-  await expect(page.getByRole('button', { name: 'Arm slide listener', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Slide listener', pressed: false, exact: true })).toBeVisible();
   expect(await app.evaluate(() => process.getBuiltinModule('node:child_process')!.slideObserverStopped)).toBe(true);
 });
 test('PowerPoint visible slide text autoplays only the named video and does not restart until re-entered', async () => {
@@ -356,10 +673,10 @@ test('PowerPoint visible slide text autoplays only the named video and does not 
   await mockPowerPoint(true, true);
   await page.getByLabel('Presentation display', { exact: true }).selectOption('-4242');
   await mockSlideObserver();
-  await page.getByRole('button', { name: 'Arm slide listener', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Disarm slide listener', exact: true })).toBeEnabled();
+  await page.getByRole('button', { name: 'Slide listener', pressed: false, exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Slide listener', pressed: true, exact: true })).toBeEnabled();
   await sendSlide(1, ['Demo: Unknown']);
-  await expect(page.getByText('Listening for Demo: video name', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Slide listener', pressed: true, exact: true })).toHaveAttribute('title', /Listening for Demo:/);
   expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)).toBe(1);
   let opened = app.waitForEvent('window');
   await sendSlide(2, ['Demo: Blob rdma']);
@@ -376,7 +693,7 @@ test('PowerPoint visible slide text autoplays only the named video and does not 
   await sendSlide(2, ['Demo: Blob rdma']);
   audience = await opened;
   await expect(audience.getByTestId('stage')).toHaveAttribute('data-state', 'cue-paused');
-  await page.getByRole('button', { name: 'Disarm slide listener', exact: true }).click();
+  await page.getByRole('button', { name: 'Slide listener', pressed: true, exact: true }).click();
   expect(await app.evaluate(() => process.getBuiltinModule('node:child_process')!.slideObserverStopped)).toBe(true);
   await page.getByRole('button', { name: 'Stop presenting', exact: true }).click();
 });
@@ -400,13 +717,13 @@ for (const fullscreen of [true, false]) test(`PowerPoint slide triggers autoplay
     screen.emit('display-removed', {}, external);
   });
   else {
-    await page.getByLabel('Fullscreen presentation', { exact: true }).uncheck();
-    await page.getByLabel('Pause/end indicator', { exact: true }).uncheck();
+    await configureOptions({ fullscreen: false });
+    await configureOptions({ pauseIndicatorEnabled: false });
   }
   await expect(page.getByLabel('Presentation display', { exact: true })).toHaveValue('');
   await mockSlideObserver();
-  await page.getByRole('button', { name: 'Arm slide listener', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Disarm slide listener', exact: true })).toBeEnabled();
+  await page.getByRole('button', { name: 'Slide listener', pressed: false, exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Slide listener', pressed: true, exact: true })).toBeEnabled();
   await app.evaluate(({ BrowserWindow }) => {
     const main = BrowserWindow.getAllWindows()[0];
     const calls: string[] = [];
@@ -480,8 +797,9 @@ for (const fullscreen of [true, false]) test(`PowerPoint slide triggers autoplay
   expect(await app.evaluate(() => process.getBuiltinModule('node:child_process')!.powerPointEditorCalls)).toEqual(['hide', 'minimize-hidden']);
   await expect.poll(() => app.evaluate(() => process.getBuiltinModule('node:child_process')!.powerPointCommands.some((command: string) =>
     command.includes('::Focus(111, 424242,')))).toBe(true);
-  await page.getByRole('button', { name: 'Disarm slide listener', exact: true }).click();
+  await page.getByRole('button', { name: 'Slide listener', pressed: true, exact: true }).click();
   await focusSpeaker();
+  await configureOptions({ startPaused: true });
   await page.getByRole('button', { name: 'Play project', exact: true }).click();
   await expect(page.getByTestId('stage')).toHaveAttribute('data-state', 'ready');
   await page.keyboard.press('Escape');
@@ -495,8 +813,8 @@ test('PowerPoint fullscreen overlay stays hidden until video readiness without a
   await saveTo(path.join(root, 'No flash.demosim'));
   await mockPowerPoint();
   await mockSlideObserver();
-  await page.getByRole('button', { name: 'Arm slide listener', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Disarm slide listener', exact: true })).toBeEnabled();
+  await page.getByRole('button', { name: 'Slide listener', pressed: false, exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Slide listener', pressed: true, exact: true })).toBeEnabled();
   await app.evaluate(({ app: electronApp, protocol }, fixture) => {
     const childProcess = process.getBuiltinModule('node:child_process')!;
     const fs = process.getBuiltinModule('node:fs')!;
@@ -561,8 +879,8 @@ for (const legacy of [false, true]) test(`PowerPoint warm launch prepares legacy
   await launchApp();
   await mockPowerPoint();
   await mockSlideObserver();
-  await page.getByRole('button', { name: 'Arm slide listener', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Disarm slide listener', exact: true })).toBeEnabled();
+  await page.getByRole('button', { name: 'Slide listener', pressed: false, exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Slide listener', pressed: true, exact: true })).toBeEnabled();
   await expect(page.locator('.preview')).toHaveJSProperty('readyState', 4);
   const preparedPath = (await page.evaluate(() => window.demo.currentProject()))!.path;
   expect(preparedPath === originalPath).toBe(!legacy);
@@ -586,8 +904,8 @@ test('PowerPoint slide launch reloads a saved file changed outside the app inste
   const original = (await page.evaluate(() => window.demo.currentProject()))!;
   await mockPowerPoint();
   await mockSlideObserver();
-  await page.getByRole('button', { name: 'Arm slide listener', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Disarm slide listener', exact: true })).toBeEnabled();
+  await page.getByRole('button', { name: 'Slide listener', pressed: false, exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Slide listener', pressed: true, exact: true })).toBeEnabled();
   const source = await Store.open(path.join(root, 'replacement'));
   const media = await source.importMedia(path.join(process.cwd(), 'tests', 'e2e', 'playback.webm'), new AbortController().signal, () => {});
   const video: Video = { id: original.catalog.videos[0].id, name: 'Updated saved video', media: media.media, duration: 5, width: 320, height: 180,
@@ -611,8 +929,8 @@ for (const input of ['click', 'a', 'Space', 'ArrowRight']) test(`PowerPoint fini
   await saveTo(path.join(root, 'Return.demosim'));
   await mockPowerPoint();
   await mockSlideObserver();
-  await page.getByRole('button', { name: 'Arm slide listener', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Disarm slide listener', exact: true })).toBeEnabled();
+  await page.getByRole('button', { name: 'Slide listener', pressed: false, exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Slide listener', pressed: true, exact: true })).toBeEnabled();
   await sendSlide(1, []);
   const opened = app.waitForEvent('window');
   await sendSlide(2, ['Demo: playback']);
@@ -642,8 +960,8 @@ for (const exit of ['changed-slide', 'replacement', 'disarmed'] as const) test(`
   await saveTo(path.join(root, 'No advance.demosim'));
   await mockPowerPoint();
   await mockSlideObserver();
-  await page.getByRole('button', { name: 'Arm slide listener', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Disarm slide listener', exact: true })).toBeEnabled();
+  await page.getByRole('button', { name: 'Slide listener', pressed: false, exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Slide listener', pressed: true, exact: true })).toBeEnabled();
   await sendSlide(1, []);
   const opened = app.waitForEvent('window');
   await sendSlide(2, ['Demo: playback']);
@@ -667,8 +985,8 @@ test('PowerPoint Presenter View automatically routes both monitors, autoplays, a
   await mockPowerPoint(true, true);
   await expect(page.getByLabel('Presentation display', { exact: true })).toHaveValue('');
   await mockSlideObserver();
-  await page.getByRole('button', { name: 'Arm slide listener', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Disarm slide listener', exact: true })).toBeEnabled();
+  await page.getByRole('button', { name: 'Slide listener', pressed: false, exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Slide listener', pressed: true, exact: true })).toBeEnabled();
   await sendSlide(1, []);
   const opened = app.waitForEvent('window');
   await sendSlide(2, ['Demo: playback']);
@@ -710,8 +1028,8 @@ for (const layout of ['no-presenter', 'same-monitor', 'unavailable'] as const) t
   });
   await page.getByLabel('Presentation display', { exact: true }).selectOption('-4242');
   await mockSlideObserver();
-  await page.getByRole('button', { name: 'Arm slide listener', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Disarm slide listener', exact: true })).toBeEnabled();
+  await page.getByRole('button', { name: 'Slide listener', pressed: false, exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Slide listener', pressed: true, exact: true })).toBeEnabled();
   await sendSlide(1, []);
   const opened = app.waitForEvent('window');
   await sendSlide(2, ['Demo: playback']);
@@ -740,10 +1058,9 @@ test('main player controls audience playback, keeps notes private, and restores 
   await expect(page.locator('.video-list li')).toHaveCount(2);
   await expect(page.locator('.preview')).toHaveJSProperty('readyState', 4);
   await page.getByLabel('Video name', { exact: true }).fill('Second clip');
-  await page.getByLabel('Fullscreen presentation', { exact: true }).uncheck();
+  await configureOptions({ fullscreen: false });
   await chooseAudienceDisplay();
-  await expect(page.getByLabel('Pause/end indicator', { exact: true })).toBeDisabled();
-  await expect(page.getByLabel('Pause/end indicator', { exact: true })).not.toBeChecked();
+  await expect(page.getByLabel('Pause/end indicator', { exact: true })).toHaveCount(0);
   let audience = await startAudience();
   let stage = audience.getByTestId('stage');
   const controls = page.locator('.editor-panel[data-presentation]');
@@ -794,8 +1111,7 @@ test('main player controls audience playback, keeps notes private, and restores 
   await page.getByLabel('Pause name', { exact: true }).fill('Renamed for next time');
   await page.getByRole('button', { name: 'Move down', exact: true }).click();
   await page.getByLabel('Presentation display', { exact: true }).selectOption('');
-  await expect(page.getByLabel('Pause/end indicator', { exact: true })).toBeChecked();
-  await expect(page.getByLabel('Fullscreen presentation', { exact: true })).not.toBeChecked();
+  expect(await page.evaluate(() => window.demo.getOptions())).toMatchObject({ pauseIndicatorEnabled: true, fullscreen: false });
   await page.getByLabel('Presentation display', { exact: true }).selectOption('-4242');
   await page.locator('.video-list button').last().click();
   audience = await startAudience('Play this video');
@@ -1022,11 +1338,10 @@ test('project playback controls stay beside the name and Play is disabled withou
     await expect.poll(() => page.locator('.project-bar').evaluate(element => {
       const name = element.querySelector('input[aria-label="Project name"]')!.getBoundingClientRect();
       const play = element.querySelector('button')!.getBoundingClientRect();
-      const fullscreen = element.querySelector('.fullscreen-option')!.getBoundingClientRect();
       const status = element.querySelector('.save-status')!.getBoundingClientRect();
       return {
         besideName: play.left >= name.right && play.left - name.right <= 32,
-        order: fullscreen.left >= play.right && status.left >= fullscreen.right,
+        order: status.left >= play.right,
         fits: element.scrollWidth <= element.clientWidth
       };
     })).toEqual({ besideName: true, order: true, fits: true });
@@ -1046,7 +1361,7 @@ test('deleting an unsaved project supports cancellation and stays deleted after 
   expect(await deleteButton.evaluate(element => ({
     previous: element.previousElementSibling?.textContent,
     next: element.nextElementSibling?.getAttribute('aria-label')
-  }))).toEqual({ previous: 'Save as...', next: 'Help' });
+  }))).toEqual({ previous: 'Save as...', next: 'Options' });
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(900, 600));
   expect(await page.locator('.app-header').evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
   await page.getByLabel('Project name', { exact: true }).fill('');
@@ -1202,7 +1517,7 @@ test('presentation error buttons support native Enter and Space activation', asy
   await page.getByRole('button', { name: 'Open a previous-version workspace...', exact: true }).click();
   await expect(page.getByRole('alert')).toBeVisible();
   await page.getByRole('button', { name: 'Dismiss', exact: true }).click();
-  await page.getByLabel('Fullscreen presentation').uncheck();
+  await configureOptions({ fullscreen: false });
   await page.getByRole('button', { name: 'Play this video', exact: true }).click();
   await expect(page.getByTestId('stage')).toHaveAttribute('data-state', 'error');
   await page.locator('.stage video').evaluate(element => {
@@ -1307,7 +1622,7 @@ test('presentation keeps the cursor hidden over video even while paused or a pan
   await expect.poll(() => preview.evaluate((video: HTMLVideoElement) => video.currentTime)).toBe(2);
   await page.getByRole('button', { name: 'Add pause point', exact: true }).click();
   await page.getByRole('button', { name: 'Reset', exact: true }).click();
-  await page.getByLabel('Fullscreen presentation').uncheck();
+  await configureOptions({ fullscreen: false });
   await page.getByRole('button', { name: 'Play this video', exact: true }).click();
   const stage = page.getByTestId('stage'), video = page.locator('.stage video');
   await expect(stage).toHaveAttribute('data-state', 'ready');
@@ -1389,7 +1704,7 @@ test('presenter notes toggle beside the video, stay separate across videos, and 
   await expect(notes).toHaveValue(firstNotes);
   await page.locator('.video-list li').last().getByRole('button').click();
   await expect(notes).toHaveValue(secondNotes);
-  await page.getByLabel('Fullscreen presentation').uncheck();
+  await configureOptions({ fullscreen: false });
   await page.getByRole('button', { name: 'Play this video', exact: true }).click();
   await expect(page.getByTestId('stage')).toHaveAttribute('data-state', 'ready');
   await expect(page.getByRole('complementary', { name: 'Presenter notes', exact: true })).toHaveCount(0);
@@ -1664,13 +1979,13 @@ test('pause/end indicator setting persists and disables cue and end markers', as
   await page.locator('.preview').evaluate((video: HTMLVideoElement) => { video.currentTime = 1; });
   await page.getByRole('button', { name: 'Add pause point', exact: true }).click();
   await saveTo(path.join(root, 'indicator-setting.demosim'));
-  const option = () => page.getByLabel('Pause/end indicator', { exact: true });
-  await expect(option()).toBeChecked();
-  await option().uncheck();
+  const option = () => page.evaluate(async () => (await window.demo.getOptions())!.pauseIndicatorEnabled);
+  expect(await option()).toBe(true);
+  await configureOptions({ pauseIndicatorEnabled: false });
   await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
   await app.close();
   await launchApp();
-  await expect(option()).not.toBeChecked();
+  expect(await option()).toBe(false);
   await page.getByRole('button', { name: 'Play this video', exact: true }).click();
   const stage = page.getByTestId('stage');
   const video = page.locator('.stage video');
@@ -1684,10 +1999,10 @@ test('pause/end indicator setting persists and disables cue and end markers', as
   await expect(stage).toHaveAttribute('data-state', 'playlist-ended');
   await expect(stage.locator('.playback-indicator')).toHaveCount(0);
   await page.keyboard.press('Escape');
-  await option().check();
+  await configureOptions({ pauseIndicatorEnabled: true });
   await app.close();
   await launchApp();
-  await expect(option()).toBeChecked();
+  expect(await option()).toBe(true);
   await page.getByRole('button', { name: 'Play this video', exact: true }).click();
   await expect(page.getByTestId('stage')).toHaveAttribute('data-state', 'ready');
   await focusSpeaker();
@@ -1700,12 +2015,12 @@ for (const fullscreen of [false, true]) {
 test(`playback drawer pauses, seeks, navigates pauses, resumes, and restarts the final video (fullscreen: ${fullscreen})`, async () => {
   test.skip(hostedMacFullscreenHover(fullscreen), 'Real cursor replay breaks synthetic hover in fullscreen on hosted macOS runners.');
   await importPlaybackVideo();
-  await expect(page.getByLabel('Pause/end indicator', { exact: true })).toBeChecked();
+  expect(await page.evaluate(async () => (await window.demo.getOptions())!.pauseIndicatorEnabled)).toBe(true);
   for (const time of [1, 3]) {
     await page.locator('.preview').evaluate((video: HTMLVideoElement, time) => { video.currentTime = time; }, time);
     await page.getByRole('button', { name: 'Add pause point', exact: true }).click();
   }
-  await page.getByLabel('Fullscreen presentation').setChecked(fullscreen);
+  await configureOptions({ fullscreen });
   if (!fullscreen) await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(900, 560));
   const playedColor = await page.locator('.timeline-fill').evaluate(element => getComputedStyle(element).backgroundColor);
   const editorRail = await page.locator('.timeline-rail').evaluate(element => {
@@ -1975,7 +2290,7 @@ test(`presentation edge dwell opens panels after half a second and dismisses wit
   await importPlaybackVideo();
   await page.getByRole('button', { name: 'Presenter notes', exact: true }).click();
   await page.getByRole('textbox', { name: 'Presenter notes', exact: true }).fill('Default presentation talking points.');
-  await page.getByLabel('Fullscreen presentation').setChecked(fullscreen);
+  await configureOptions({ fullscreen });
   if (!fullscreen) await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(900, 560));
   await page.getByRole('button', { name: 'Play this video', exact: true }).click();
   const stage = page.getByTestId('stage');
@@ -2072,7 +2387,7 @@ test('presentation hover notes follow pause overrides, inherited defaults, and b
   await scope.selectOption({ label: '3. Pause 3' });
   await editorNotes.fill('');
   await page.getByRole('separator', { name: 'Resize presenter notes' }).press('ArrowLeft');
-  await page.getByLabel('Fullscreen presentation').uncheck();
+  await configureOptions({ fullscreen: false });
   await page.getByRole('button', { name: 'Play this video', exact: true }).click();
   const stage = page.getByTestId('stage');
   const drawer = page.getByRole('region', { name: 'Playback controls', exact: true });

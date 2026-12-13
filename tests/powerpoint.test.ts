@@ -33,6 +33,40 @@ describe('PowerPoint visible slide triggers', () => {
       { key: 'b'.repeat(64), slideId: 1, texts: ['Demo: Blob rdma'] }
     ] }, videos)).toThrow('Multiple PowerPoint slideshows');
   });
+  it('waits the configured delay, fires once, and starts a fresh delay on reentry', () => {
+    const gate = new PowerPointSlideTrigger();
+    gate.update(frame(1, []), videos, 1000, 0);
+    expect(gate.update(frame(2, ['Demo: ACI']), videos, 1000, 100)).toBeNull();
+    expect(gate.update(frame(2, ['Demo: ACI']), videos, 1000, 1099)).toBeNull();
+    expect(gate.update(frame(2, ['Demo: ACI']), videos, 1000, 1100)).toEqual({ videoId: 'aci', key: 'a'.repeat(64), slideId: 2 });
+    expect(gate.update(frame(2, ['Demo: ACI']), videos, 1000, 2100)).toBeNull();
+    gate.update(frame(3, []), videos, 1000, 2200);
+    expect(gate.update(frame(2, ['Demo: ACI']), videos, 1000, 2300)).toBeNull();
+    expect(gate.update(frame(2, ['Demo: ACI']), videos, 1000, 3300)?.videoId).toBe('aci');
+  });
+  it.each(['leave', 'unavailable', 'renamed', 'ambiguous'])('cancels the delay when %s rather than launching a stale target', reason => {
+    const gate = new PowerPointSlideTrigger();
+    gate.update(frame(1, []), videos, 1000, 0);
+    gate.update(frame(2, ['Demo: ACI']), videos, 1000, 100);
+    if (reason === 'leave') gate.update(frame(3, []), videos, 1000, 200);
+    if (reason === 'unavailable') gate.update(frame(2, [], false), videos, 1000, 200);
+    if (reason === 'renamed') gate.update(frame(2, ['Demo: Unknown']), videos, 1000, 200);
+    if (reason === 'ambiguous') expect(() =>
+      gate.update(frame(2, ['Demo: ACI', 'Demo: Blob rdma']), videos, 1000, 200)).toThrow('multiple videos');
+    const currentSlide = reason === 'leave' ? 3 : 2;
+    expect(gate.update(frame(currentSlide, ['Demo: ACI']), videos, 1000, 2000)).toBeNull();
+  });
+  it('cancels rather than guessing when a second slideshow requests a demo during the delay', () => {
+    const gate = new PowerPointSlideTrigger();
+    gate.update(frame(1, []), videos, 1000, 0);
+    gate.update(frame(2, ['Demo: ACI']), videos, 1000, 100);
+    const simultaneous = { available: true, windows: [], slides: [
+      ...frame(2, ['Demo: ACI']).slides,
+      { key: 'b'.repeat(64), slideId: 1, texts: ['Demo: Blob rdma'] }
+    ] };
+    expect(() => gate.update(simultaneous, videos, 1000, 200)).toThrow('Multiple PowerPoint slideshows');
+    expect(gate.update(simultaneous, videos, 1000, 2000)).toBeNull();
+  });
   it.runIf(process.platform === 'win32' || process.platform === 'darwin')('starts and stops the native observer without launching PowerPoint', async () => {
     let stop = () => {};
     let timer: ReturnType<typeof setTimeout> | undefined;

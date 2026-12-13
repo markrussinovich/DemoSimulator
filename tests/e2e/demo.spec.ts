@@ -32,6 +32,13 @@ async function saved() {
   await expect(page.locator('.save-status')).toContainText('Saved');
   await expect(page.locator('.notice[role="status"]')).toHaveCount(0, { timeout: 60000 });
 }
+async function setFullscreen(enabled: boolean) {
+  await page.getByRole('button', { name: 'Options', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Options', exact: true });
+  await dialog.getByLabel('Fullscreen presentation', { exact: true }).setChecked(enabled);
+  await dialog.getByRole('button', { name: 'Save options', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+}
 async function editorGeometry() {
   return page.evaluate(() => ['.app-header', '.project-bar', '.editor-layout', '.preview-area', '.timeline-track', '.transport', '.cue-inspector', 'footer']
     .map(selector => ({ selector, ...document.querySelector(selector)!.getBoundingClientRect().toJSON() })));
@@ -59,7 +66,9 @@ test.afterAll(async () => {
 });
 test('New/Add video/Save creates one project with an ordered set of both sample MP4s', async () => {
   await page.getByRole('button', { name: 'New project', exact: true }).click();
-  await expect(page.getByLabel('Fullscreen presentation')).toBeChecked();
+  await page.getByRole('button', { name: 'Options', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: 'Options', exact: true }).getByLabel('Fullscreen presentation')).toBeChecked();
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
   await page.getByLabel('Project name', { exact: true }).fill('Sample presentation');
   const files = (await fs.readdir(path.join(process.cwd(), 'samples'))).filter(name => name.endsWith('.mp4'));
   expect(files.length).toBeGreaterThanOrEqual(2);
@@ -91,7 +100,7 @@ test('blue markers and bold buttons remain legible, the empty inspector aligns, 
   const marker = page.getByRole('slider', { name: /^Pause point 1:/ });
   await marker.click();
   const cueId = await page.getByLabel('Selected pause point', { exact: true }).inputValue();
-  await page.getByLabel('Fullscreen presentation').uncheck();
+  await setFullscreen(false);
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(900, 560));
   await expect.poll(() => page.evaluate(() => innerWidth)).toBe(900);
   await fs.mkdir(path.join(process.cwd(), 'test-results'), { recursive: true });
@@ -110,12 +119,10 @@ test('blue markers and bold buttons remain legible, the empty inspector aligns, 
         return (values[0] + .05) / (values[1] + .05);
       };
       const hint = document.querySelector('.cue-hint')!.getBoundingClientRect(), picker = document.querySelector('.cue-picker select')!.getBoundingClientRect();
-      const fullscreen = document.querySelector('.fullscreen-option input')!.getBoundingClientRect(), play = document.querySelector('.project-bar .primary')!.getBoundingClientRect();
       return {
         titleSize: parseFloat(style('.brand h1').fontSize),
         titleColor: rgb(style('.brand h1').color),
         shellBackground: rgb(style('body').backgroundColor),
-        fullscreen: { width: fullscreen.width, height: fullscreen.height, rightOfPlay: fullscreen.left > play.right },
         markerColor: rgb(style('.pause-marker').backgroundColor),
         markerContrast: contrast('.pause-marker'), primaryContrast: contrast('.project-bar .primary'),
         buttonWeight: Number(style('.file-actions button').fontWeight),
@@ -130,9 +137,6 @@ test('blue markers and bold buttons remain legible, the empty inspector aligns, 
     expect(presentation.titleColor[2]).toBeGreaterThan(presentation.titleColor[0]);
     expect(presentation.titleColor[2]).toBeGreaterThan(presentation.titleColor[1]);
     expect(new Set(presentation.shellBackground).size).toBe(1);
-    expect(presentation.fullscreen.width).toBeGreaterThanOrEqual(20);
-    expect(presentation.fullscreen.height).toBeGreaterThanOrEqual(20);
-    expect(presentation.fullscreen.rightOfPlay).toBe(true);
     expect(presentation.markerColor[2]).toBeGreaterThan(presentation.markerColor[0]);
     expect(presentation.markerColor[2]).toBeGreaterThan(presentation.markerColor[1]);
     expect(presentation.markerContrast).toBeGreaterThanOrEqual(4.5);
@@ -282,7 +286,7 @@ test('videos reorder by drag and by buttons, and the order survives Open', async
   await page.getByRole('button', { name: 'Save', exact: true }).click(); await saved();
 });
 test('project playback preserves cues, native focus pauses, final frames and one-step next-video flow', async () => {
-  await page.getByLabel('Fullscreen presentation').check();
+  await setFullscreen(true);
   await page.getByRole('button', { name: 'Play project', exact: true }).click();
   const stage = page.getByTestId('stage');
   await expect(stage).toHaveAttribute('data-state', 'ready');
@@ -387,7 +391,7 @@ test('non-frame-aligned markers remain editable and hold the decoded seek refere
   await seekPreview(target); const reference = await frameSignature('.preview');
   await page.getByRole('button', { name: 'Add pause point', exact: true }).click();
   await expect(page.getByLabel('Pause time', { exact: true })).toHaveValue('2.417');
-  await page.getByLabel('Fullscreen presentation').uncheck();
+  await setFullscreen(false);
   await page.getByRole('button', { name: 'Play this video', exact: true }).click();
   const stage = page.getByTestId('stage'); await expect(stage).toHaveAttribute('data-state', 'ready');
   expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isFullScreen())).toBe(false);
@@ -465,7 +469,7 @@ test('WebM with recorded audio plays silently in the editor and windowed player'
   await page.getByRole('button', { name: 'Pause preview', exact: true }).click();
   await seekPreview(1); const reference = await frameSignature('.preview');
   await page.getByRole('button', { name: 'Add pause point', exact: true }).click();
-  await page.getByLabel('Fullscreen presentation').uncheck();
+  await setFullscreen(false);
   await page.getByRole('button', { name: 'Play this video', exact: true }).click();
   await expect(page.getByTestId('stage')).toHaveAttribute('data-state', 'ready');
   await expect(page.locator('.stage video')).toHaveJSProperty('muted', true);

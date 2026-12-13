@@ -34,7 +34,7 @@ export function usePresentation(session: PresentationSession | null, preview: Re
         document.querySelector('dialog[open]')) return;
       if (event.code === 'Escape') { event.preventDefault(); stop(); return; }
       if (event.target instanceof HTMLElement && event.target.closest('input, textarea, select, button, [contenteditable="true"]')) return;
-      if (event.code === 'Space' || event.code === 'Enter') {
+      if (event.code === 'Space' || event.code === 'Enter' || (event.code === 'ArrowRight' && !event.shiftKey)) {
         event.preventDefault(); command({ kind: 'input', input: event.code === 'Space' ? 'space' : 'enter' });
       }
     };

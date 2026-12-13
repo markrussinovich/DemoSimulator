@@ -9,7 +9,7 @@ This policy applies to the Demo Simulator desktop application for Windows and ma
 ## Information the application accesses and why
 
 - **Videos and projects you choose to open or import.** The application reads video files and `.demosim` projects so you can edit and present them. It uses filenames, file paths, file metadata, video duration and dimensions, project and video names, pause points, and presenter notes. Imported videos are copied into an app-managed project cache; the original recordings are not modified. Embedded video copies retain their original audio even though playback is muted.
-- **Workspace and preferences.** The application stores the current workspace location, saved project path, selected project, and file/catalog fingerprints so it can reopen the prior workspace and detect changed files. Local preferences include preview height, presenter-notes panel width, and the pause/end indicator setting. Electron, the application's desktop framework, also maintains local browser storage and caches.
+- **Workspace and preferences.** The application stores the current workspace location, saved project path, selected project, and file/catalog fingerprints so it can reopen the prior workspace and detect changed files. Local preferences include preview height, presenter-notes panel width, fullscreen mode, paused starts, pause/end indicators, and PowerPoint fade and launch delay options. Presentation options are stored in `options.json` in the application data folder. Electron, the application's desktop framework, also maintains local browser storage and caches.
 - **Displays and window state.** The application reads connected display identifiers, labels, dimensions, and window/focus information to place the editor and audience view and to pause playback when focus changes.
 - **Optional PowerPoint integration.** When you arm the slide listener, the application accesses running PowerPoint slideshows through local operating-system automation. This is described below.
 
@@ -50,7 +50,9 @@ The application reads PowerPoint process/window identifiers, window bounds, and 
 
 This information is processed locally. The application does not copy PowerPoint presentation files or slide text into the saved project, maintain an on-disk history of observed slides, or transmit the observations to the developer. It can advance the slideshow after a completed demo is dismissed; it does not edit the presentation's contents.
 
-Choose **Disarm slide listener** or quit the application to stop observation. Opening another project or saving to a different project file also disarms the listener.
+**Optional slide fade.** If you enable **Fade from slide into demo**, the application requests display thumbnails locally and uses a snapshot of the slideshow display for the transition. A snapshot can include other visible windows or personal content on that display. The thumbnails and transition image are held in memory only, are not written to project files or saved as screenshots, and are not transmitted. The transition image is released after the fade or when playback closes. On macOS, this requires Screen Recording permission under **System Settings > Privacy & Security**; you can revoke it there. Without permission or a usable capture, playback opens without a fade.
+
+Click the armed **Slide listener** button or quit the application to stop observation. Opening another project or saving to a different project file also disarms the listener.
 
 ## Transmission, sharing, and other software
 

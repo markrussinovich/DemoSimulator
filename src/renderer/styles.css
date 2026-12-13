@@ -78,13 +78,17 @@ label > span { font-size: 12px; }
 .brand > span { font-size: 12px; }
 .file-actions { display: flex; gap: 8px; align-items: center; flex: none; }
 .file-actions .delete-project { margin-left: 8px; }
+.icon-button { display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; padding: 0; flex: none; font-size: 20px; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+.slide-listener { white-space: nowrap; }
+.slide-listener[aria-pressed="true"] { background: var(--cp-accent); color: var(--cp-accent-fg); }
+.slide-listener[aria-pressed="true"]:hover:not(:disabled) { background: var(--cp-accent-hover); }
 .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .project-bar { display: flex; align-items: center; gap: 16px; padding: 12px 20px; flex: none; }
 .project-title { display: flex; align-items: center; gap: 12px; min-width: 160px; flex: 0 1 400px; }
 .project-title input { width: 100%; max-width: 340px; font-size: 16px; font-weight: 600; }
 .save-status { margin-left: auto; color: var(--cp-text-muted); font-size: 12px; min-width: 60px; max-width: 280px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .save-status.unsaved { color: var(--cp-accent); }
-.fullscreen-option { display: flex; align-items: center; gap: 8px; white-space: nowrap; flex: none; }
 .presentation-output { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; padding: 0 20px 10px; font-size: 12px; flex: none; }
 .presentation-output select { margin-left: 8px; padding: 4px 8px; max-width: 260px; }
 .presentation-output > span { color: var(--cp-text-muted); }
@@ -173,9 +177,19 @@ footer { display: flex; justify-content: space-between; gap: 16px; padding: 0 20
 .legacy-projects select { margin-left: 8px; padding: 4px 8px; max-width: 220px; }
 .help-dialog { background: var(--cp-surface); color: var(--cp-text); border: 1px solid var(--cp-border); border-radius: 16px; width: min(640px, calc(100% - 48px)); max-height: calc(100% - 32px); padding: 24px; font-size: 13px; }
 .help-dialog::backdrop { background: var(--cp-overlay); }
+.options-dialog { border: 2px solid var(--cp-accent); box-shadow: var(--cp-shadow); }
+.options-dialog fieldset { display: grid; gap: 12px; margin: 16px 0; padding: 16px; border: 1px solid var(--cp-border); border-radius: 8px; }
+.options-dialog legend { font-weight: 600; padding: 0 6px; }
+.options-dialog p { margin: 0; font-size: 12px; }
+.option-check, .option-delay { display: flex; align-items: center; gap: 10px; }
+.option-delay input { width: 100px; }
+.options-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
 .stage { position: fixed; inset: 0; background: var(--cp-media-bg); cursor: none; }
 .stage video { width: 100%; height: 100%; object-fit: contain; background: var(--cp-media-bg); }
 .stage .cover { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: var(--cp-media-bg); }
+.slide-transition { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: fill; pointer-events: none; z-index: 3; }
+.slide-transition.fading { animation: slide-fade 250ms linear forwards; }
+@keyframes slide-fade { to { opacity: 0; } }
 .playback-indicator { position: absolute; right: 0; bottom: 0; width: 32px; height: 32px; background: orange; clip-path: polygon(100% 0, 100% 100%, 0 100%); pointer-events: none; z-index: 1; }
 .playback-indicator.ended { background: red; }
 .stage .error-panel { position: absolute; inset: 30% 20%; padding: 24px; background: var(--cp-surface); border: 1px solid var(--cp-border); border-radius: 16px; }
@@ -197,6 +211,7 @@ footer { display: flex; justify-content: space-between; gap: 16px; padding: 0 20
 .playback-notes-actions { display: flex; align-items: center; gap: 12px; }
 @media (prefers-reduced-motion: reduce) {
   .playback-controls, .playback-notes { transition: none; }
+  .slide-transition.fading { animation-duration: 1ms; }
 }
 .empty { flex: 1; display: flex; align-items: center; justify-content: center; flex-direction: column; padding: 24px; text-align: center; color: var(--cp-text-muted); }
 code { font-family: Consolas, "Courier New", Courier, monospace; }

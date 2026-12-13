@@ -6,6 +6,8 @@ function subscribe<T>(channel: string, listener: (value: T) => void) {
   return () => ipcRenderer.removeListener(channel, handler);
 }
 const api: DemoAPI = {
+  getOptions: () => ipcRenderer.invoke('options:get'),
+  saveOptions: options => ipcRenderer.invoke('options:save', options),
   powerPointAvailable: process.platform === 'win32' || process.platform === 'darwin',
   onPowerPointFocusError: listener => subscribe('powerpoint:focus-error', listener),
   startPowerPointDemo: (projectId, videoId, fullscreen, pauseIndicatorEnabled) => ipcRenderer.invoke('powerpoint:start', projectId, videoId, fullscreen, pauseIndicatorEnabled),
@@ -42,6 +44,8 @@ const api: DemoAPI = {
   onPresentationDisplays: listener => subscribe('presentation:displays', listener),
   startPresentation: (displayId, videos) => ipcRenderer.invoke('presentation:start', displayId, videos),
   currentPresentation: () => ipcRenderer.invoke('presentation:current'),
+  preparePresentation: id => ipcRenderer.send('presentation:prepared', id),
+  onPresentationReveal: listener => subscribe('presentation:reveal', listener),
   presentationState: id => ipcRenderer.invoke('presentation:state', id),
   presentationCommand: (id, command) => ipcRenderer.invoke('presentation:command', id, command),
   publishPresentationState: state => ipcRenderer.send('presentation:state', state),

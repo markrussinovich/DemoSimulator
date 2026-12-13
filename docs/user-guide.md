@@ -48,23 +48,25 @@ Drag the handle below the preview to enlarge it, use Up/Down or Home/End while i
 
 ## Present
 
-**Play project** plays every video in order; **Play this video** plays only the selected one. Playback starts paused on the first frame. Presentations are fullscreen by default; clear **Fullscreen presentation** for a window. Move the editor to the demo monitor before starting.
+**Play project** plays every video in order; **Play this video** plays only the selected one. Playback starts paused on the first frame by default, including demos launched from PowerPoint. Clear **Start demos paused** in **Options** to play automatically. Presentations are fullscreen by default; clear **Fullscreen presentation** for a window. Move the editor to the demo monitor before starting.
 
 | Input | Result |
 | --- | --- |
 | Space | Start or resume; pause if playing |
-| Enter, or click the video | Start or resume |
+| Right Arrow, Enter, or click the video | Start or resume (Right Arrow does not pause active playback) |
 | Ctrl+Space | Pause and open the playback controls; press again to close them without resuming |
 | Hold the pointer at the bottom edge for 0.5 s | Pause and open the playback controls |
 | Hold the pointer at the right edge for 0.5 s | Pause and open the presenter notes |
-| Space or Enter at the end of a video | Play the next video |
+| Space, Right Arrow, or Enter at the end of a video | Play the next video |
 | Click at the end of a video | Load the next video, paused on its first frame |
 | Switch to another app | Pause; returning doesn't resume |
 | Escape | Return to the editor |
 
 The playback controls include a position slider, numbered pause markers you can click to jump to, and **Start of video**, **Previous pause**, and **Play** buttons. Seeking backward re-arms the pauses after that point. Panels opened by hovering stay open while the pointer is over them and close when it leaves, without changing playback. Panels opened with Ctrl+Space stay until you close them or resume. Notes shown here are read-only and visible to anyone watching that screen.
 
-**Pause/end indicator** (on by default, remembered on this machine) shows a small triangle in the bottom-right corner: orange at a pause point, red at the end of a video. It isn't shown for manual pauses or on an audience monitor.
+**Pause/end indicator** (on by default) shows a small triangle in the bottom-right corner: orange at a pause point, red at the end of a video. In **Options**, check **Show indicator on every pause** to also show orange on the initial frame, manual pauses, and focus-loss pauses. Indicators are never shown on a separate audience monitor.
+
+The **Options** gear beside Help groups playback and PowerPoint settings, including fullscreen and the pause/end indicator. Save applies them; Cancel or Escape discards edits. Options are remembered on this computer, independently of project files, and can't be changed while presenting.
 
 The mouse pointer is hidden over the video and appears only over open panels. Videos are always muted (original audio is preserved in the file), and the last video holds its final frame rather than looping.
 
@@ -76,13 +78,13 @@ To keep notes and controls private:
 2. Keep the editor on your screen and choose the other monitor under **Presentation display**.
 3. Choose **Play project** or **Play this video**.
 
-The audience sees only fullscreen video. The editor's player becomes the remote control: its timeline, Reset, Play/Pause, frame steps, pause selector, and presenter notes all follow the audience view. Select a pause or notes entry to jump there; at the end of a video, Play becomes **Next video**. Editing is disabled until you stop. Space and Enter (outside text fields) also control the audience. Moving between Demo Simulator's windows doesn't pause playback; switching to another application does.
+The audience sees only fullscreen video. The editor's player becomes the remote control: its timeline, Reset, Play/Pause, frame steps, pause selector, and presenter notes all follow the audience view. Select a pause or notes entry to jump there; at the end of a video, Play becomes **Next video**. Editing is disabled until you stop. Space, Right Arrow, and Enter (outside text fields and other controls) also control the audience. Right Arrow still seeks when a timeline slider has focus. Moving between Demo Simulator's windows doesn't pause playback; switching to another application does.
 
 **Stop presenting** or Escape ends the presentation, as does disconnecting the audience monitor or moving the editor onto it. Afterward, the editor selects the video you stopped in, or the next one if a video had just finished. This also applies to single-screen presentations.
 
 ## Play demos from PowerPoint
 
-Demo Simulator can start a video automatically when a slideshow reaches a trigger slide. This works on Windows and macOS with the desktop version of PowerPoint.
+Demo Simulator can reveal a video automatically when a slideshow reaches a trigger slide. This works on Windows and macOS with the desktop version of PowerPoint.
 
 **Set up a deck**
 
@@ -91,17 +93,21 @@ Demo Simulator can start a video automatically when a slideshow reaches a trigge
 
 **Present**
 
-1. Start Demo Simulator, open the saved project, and choose **Arm slide listener**. On macOS, allow Demo Simulator to control PowerPoint. If you denied it, enable it under **System Settings > Privacy & Security > Automation** and arm again.
-2. Run the slideshow. Arriving at a trigger slide plays that video, with its pause points, over the slideshow; don't advance again to start it.
+1. Start Demo Simulator, open the saved project, and click **Slide listener** to arm it. The button fills with color while armed; hover over it for slideshow status, or click it again to disarm. On macOS, allow Demo Simulator to control PowerPoint. If you denied it, enable it under **System Settings > Privacy & Security > Automation** and arm again.
+2. Run the slideshow. Arriving at a trigger slide reveals that video, with its pause points, over the slideshow. By default it waits on the first frame: press Space, Right Arrow, or click to play. Clear **Start demos paused** in **Options** for automatic playback.
 3. After the video ends, click or press any key (including Space or Right Arrow) to return. The slideshow advances to the next slide if it's still on the trigger slide. Pressing Escape or **Stop presenting** before the end returns without advancing.
 
 With Presenter View on a separate monitor, the video fills the slideshow monitor without controls, notes, or indicators. Otherwise it plays over the slideshow using your **Fullscreen presentation** and **Pause/end indicator** settings, with the usual hover panels. The editor stays minimized; restore it from the taskbar or **Window > Demo Simulator** if you need its controls.
+
+In **Options > PowerPoint**, set **Launch delay (seconds)** from 0 to 60 to let the trigger slide settle before switching (default 0). Leaving that slide, losing slideshow observation, or disarming cancels a pending launch; re-enter to try again. Enable **Fade from slide into demo** for a 250 ms fade from a snapshot of the slideshow display into the video's first frame. If automatic playback is enabled, it begins after the fade. Reduced-motion settings suppress the visual animation.
+
+Snapshots can include anything visible on the slideshow display, so keep unrelated windows off it. They stay in memory only, are not saved or uploaded, and are released after the transition or when playback closes. On macOS, enable **System Settings > Privacy & Security > Screen Recording** for Demo Simulator. If permission or capture is unavailable, the demo opens without a fade.
 
 **Good to know**
 
 - Demo Simulator must be running and armed; it attaches to PowerPoint but never starts it. Arming isn't remembered between launches.
 - Arming while already on a trigger slide doesn't start the video; leave the slide and return.
-- **Disarm slide listener**, opening another project, saving to a different file, or quitting all disarm it.
+- Clicking the armed **Slide listener** button, opening another project, saving to a different file, or quitting all disarm it.
 - To present on another computer, copy the `.demosim` file there, open it, and arm. Triggers use video names, not file paths. If you move or rename the project, reopen it and arm again.
 - If automation is unavailable, play the project manually.
 
